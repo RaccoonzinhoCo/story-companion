@@ -1,0 +1,26 @@
+{
+  "name": "story-companion",
+  "version": "0.1.0",
+  "description": "A writing companion for Obsidian: plan your story, keep continuity, and get grammar and style suggestions while you write.",
+  "main": "main.js",
+  "scripts": {
+    "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+    "dev": "node esbuild.config.mjs",
+    "test": "node --test tests/"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@codemirror/state": "^6.5.0",
+    "@codemirror/view": "^6.38.0",
+    "@types/node": "^22.0.0",
+    "builtin-modules": "^4.0.0",
+    "esbuild": "^0.25.0",
+    "obsidian": "latest",
+    "tslib": "^2.8.0",
+    "typescript": "^5.8.0"
+  },
+  "dependencies": {
+    "fflate": "^0.8.4",
+    "pdf-lib": "^1.17.1"
+  }
+}

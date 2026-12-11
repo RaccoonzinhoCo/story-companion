@@ -1,0 +1,366 @@
+import { Editor, MarkdownView, Notice, Plugin, TFile, TFolder, WorkspaceLeaf } from "obsidian";
+import type { EditorView } from "@codemirror/view";
+import { AiClient, Usage } from "./ai";
+import { DEFAULT_SETTINGS, Settings, SettingsTab } from "./settings";
+import { LiveHost, checkerOf, liveExtension } from "./live";
+import { CompanionPanel, PANEL_VIEW, PanelResult } from "./panel";
+import { BrainstormModal, NewStoryModal } from "./modals";
+import * as P from "./prompts";
+import { PlacedIssue, RawIssue, dropConflicting, hash, placeIssues, proseBlocks, proseOnly } from "./text";
+import { addFact, appendToStory, bibleNames, chapterFiles, contextBlock, storyContext, storyRoot, writeStory } from "./story";
+import { CoverModal, ExportModal, PUBLISH, excerpt, marketingNote, saveStoryMeta, storyMeta, writeText } from "./publish";
+import { TUTORIAL, TUTORIAL_NAME } from "./tutorial";
+
+export default class StoryCompanion extends Plugin {
+	settings!: Settings;
+	ai!: AiClient;
+	private cache = new Map<string, PlacedIssue[]>();
+	private statusEl: HTMLElement | null = null;
+	private lastView: MarkdownView | null = null;
+	private saveTimer: number | null = null;
+	private lastErrorAt = 0;
+
+	async onload() {
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+		this.ai = new AiClient(() => this.settings, (u) => this.addUsage(u));
+		this.addSettingTab(new SettingsTab(this.app, this));
+		this.registerView(PANEL_VIEW, (leaf) => new CompanionPanel(leaf, this));
+		this.registerEditorExtension(liveExtension(this.liveHost()));
+		this.statusEl = this.addStatusBarItem();
+		this.statusEl.addClass("sc-status");
+
+		this.addRibbonIcon("feather", "Story Companion", () => this.openPanel());
+		this.app.workspace.onLayoutReady(async () => {
+			if (!this.settings.tutorialShown) {
+				this.settings.tutorialShown = true;
+				await this.saveSettings();
+				await this.openTutorial();
+			}
+		});
+		this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
+			if (leaf?.view instanceof MarkdownView) this.lastView = leaf.view;
+			this.panel()?.renderLive();
+		}));
+		this.registerEvent(this.app.workspace.on("editor-menu", (menu, editor) => {
+			if (!editor.getSelection().trim()) return;
+			menu.addItem((i) => i.setTitle("Improve this passage").setIcon("wand-2").onClick(() => this.improve(editor)));
+		}));
+
+		this.addCommand({ id: "open-panel", name: "Open the companion panel", callback: () => this.openPanel() });
+		this.addCommand({ id: "new-story", name: "Plan a new story from an idea", callback: () => this.newStory() });
+		this.addCommand({ id: "improve-passage", name: "Improve the selected passage (or the current paragraph)", editorCallback: (e) => this.improve(e) });
+		this.addCommand({ id: "review-chapter", name: "Review this chapter", callback: () => this.review() });
+		this.addCommand({ id: "check-continuity", name: "Check this chapter's continuity", callback: () => this.continuity() });
+		this.addCommand({ id: "finish-chapter", name: "Finish chapter (summary and new facts for the bible)", callback: () => this.finish() });
+		this.addCommand({ id: "brainstorm", name: "Get ideas", callback: () => this.brainstorm() });
+		this.addCommand({ id: "check-whole-note", name: "Check the whole note for grammar and style", callback: () => this.checkWholeNote() });
+		this.addCommand({ id: "design-cover", name: "Design a cover", callback: () => this.withStory((root) => new CoverModal(this.app, root).open()) });
+		this.addCommand({ id: "export-book", name: "Export book (EPUB, print PDF, DOCX)", callback: () => this.withStory((root) => new ExportModal(this.app, root).open()) });
+		this.addCommand({ id: "marketing-pack", name: "Create the marketing pack", callback: () => this.withStory((root) => this.marketing(root)) });
+		this.addCommand({ id: "open-tutorial", name: "Open the tutorial", callback: () => this.openTutorial() });
+		this.addCommand({ id: "toggle-live", name: "Turn checking while I write on or off", callback: async () => {
+			this.settings.liveCheck = !this.settings.liveCheck;
+			await this.saveSettings();
+			new Notice(`Checking while you write: ${this.settings.liveCheck ? "on" : "off"}`);
+		} });
+	}
+
+	onunload() { if (this.saveTimer !== null) { window.clearTimeout(this.saveTimer); this.saveData(this.settings); } }
+
+	async saveSettings() { await this.saveData(this.settings); this.panel()?.renderLive(); }
+
+	private saveSoon() {
+		if (this.saveTimer !== null) return;
+		this.saveTimer = window.setTimeout(() => { this.saveTimer = null; this.saveData(this.settings); }, 5000);
+	}
+
+	private addUsage(u: Usage) {
+		const s = this.settings.usage;
+		s.requests += u.requests; s.promptTokens += u.promptTokens; s.completionTokens += u.completionTokens;
+		this.saveSoon();
+	}
+
+	ignore(key: string) {
+		if (!this.settings.ignored.includes(key)) this.settings.ignored.push(key);
+		if (this.settings.ignored.length > 2000) this.settings.ignored.splice(0, 500);
+		this.saveSoon();
+	}
+
+	/** The note the author is working on, even when the companion panel has focus. */
+	lastMarkdownView(): MarkdownView | null {
+		const ws = this.app.workspace;
+		const active = ws.getActiveViewOfType(MarkdownView);
+		if (active?.file) return active;
+		const leaves = ws.getLeavesOfType("markdown");
+		if (this.lastView?.file && leaves.some((l) => l.view === this.lastView)) return this.lastView;
+		const recent = ws.getMostRecentLeaf();
+		if (recent?.view instanceof MarkdownView && recent.view.file) return recent.view;
+		const any = leaves.find((l) => (l.view as MarkdownView).file);
+		return any ? (any.view as MarkdownView) : null;
+	}
+
+	// ---------- live checking ----------
+
+	private liveHost(): LiveHost {
+		return {
+			enabledFor: (file) => this.settings.liveCheck && this.ai.ready && !!file &&
+				(this.settings.liveEverywhere || !!storyRoot(this.app, file)),
+			delayMs: () => this.settings.liveDelayMs,
+			cached: (text) => this.cache.get(hash(text)),
+			isIgnored: (key) => this.settings.ignored.includes(key),
+			ignore: (key) => this.ignore(key),
+			onIssuesChanged: () => this.panel()?.renderLive(),
+			setBusy: (n) => this.statusEl?.setText(n > 0 ? "✎ Checking…" : ""),
+			checkParagraph: async (file, text) => {
+				const root = storyRoot(this.app, file);
+				const names = root ? bibleNames(this.app, root) : [];
+				try {
+					const res = await this.ai.json<{ issues?: RawIssue[] }>(
+						P.liveCheckPrompt(this.settings.feedbackLanguage, this.settings.liveStyle),
+						`${names.length ? `Character and place names (correct as written): ${names.join(", ")}\n\n` : ""}PARAGRAPH:\n${text}`,
+						{ maxTokens: 1500, temperature: 0.1 });
+					const issues = placeIssues(text, res.issues ?? []);
+					this.cache.set(hash(text), issues);
+					if (this.cache.size > 3000) this.cache.delete(this.cache.keys().next().value!);
+					return issues;
+				} catch (e) {
+					// don't flood the screen while typing: one notice per minute at most
+					if (Date.now() - this.lastErrorAt > 60000) { this.lastErrorAt = Date.now(); new Notice(`Story Companion: ${(e as Error).message}`, 8000); }
+					throw e;
+				}
+			},
+		};
+	}
+
+	private activeCm(): { view: EditorView; mv: MarkdownView } | null {
+		const mv = this.lastMarkdownView();
+		const cm = (mv?.editor as any)?.cm as EditorView | undefined;
+		return mv && cm ? { view: cm, mv } : null;
+	}
+
+	private checkWholeNote() {
+		const a = this.activeCm();
+		if (!a) { new Notice("Open a note first."); return; }
+		if (!this.ai.ready) { new Notice("Add your DeepSeek API key in Settings → Story Companion first."); return; }
+		if (!this.liveHost().enabledFor(a.mv.file)) {
+			new Notice("This note isn't in a story folder. Turn on \"Check every note\" in settings, or plan a story first.");
+			return;
+		}
+		const n = proseBlocks(a.view.state.doc.toString()).length;
+		new Notice(`Checking ${n} paragraph${n === 1 ? "" : "s"}…`);
+		checkerOf(a.view)?.checkAll();
+	}
+
+	// ---------- panel ----------
+
+	panel(): CompanionPanel | null {
+		const leaf = this.app.workspace.getLeavesOfType(PANEL_VIEW)[0];
+		return leaf ? (leaf.view as CompanionPanel) : null;
+	}
+
+	async openPanel(): Promise<CompanionPanel> {
+		let leaf: WorkspaceLeaf | null = this.app.workspace.getLeavesOfType(PANEL_VIEW)[0] ?? null;
+		if (!leaf) {
+			leaf = this.app.workspace.getRightLeaf(false);
+			await leaf!.setViewState({ type: PANEL_VIEW, active: true });
+		}
+		this.app.workspace.revealLeaf(leaf!);
+		return leaf!.view as CompanionPanel;
+	}
+
+	/** Run an action: show "Thinking…" in the panel, then the result or a friendly error. */
+	private async run(title: string, work: () => Promise<PanelResult | null>) {
+		if (!this.ai.ready) { new Notice("Add your DeepSeek API key in Settings → Story Companion first."); return; }
+		const panel = await this.openPanel();
+		panel.show({ kind: "loading", title });
+		try {
+			const r = await work();
+			if (r) panel.show(r);
+		} catch (e) {
+			panel.show({ kind: "error", title, message: (e as Error).message });
+		}
+	}
+
+	private currentChapter(): { file: TFile; text: string; root: TFolder | null } | null {
+		const a = this.activeCm();
+		if (!a?.mv.file) { new Notice("Open a chapter first."); return null; }
+		return { file: a.mv.file, text: a.view.state.doc.toString(), root: storyRoot(this.app, a.mv.file) };
+	}
+
+	// ---------- actions ----------
+
+	private improve(editor: Editor) {
+		let text = editor.getSelection();
+		let from = editor.posToOffset(editor.getCursor("from"));
+		if (!text.trim()) {
+			const pos = editor.posToOffset(editor.getCursor());
+			const b = proseBlocks(editor.getValue()).find((x) => x.from <= pos && pos <= x.to);
+			if (!b) { new Notice("Select a passage, or put the cursor in a paragraph."); return; }
+			text = b.text; from = b.from;
+		}
+		if (text.length > 12000) { new Notice("That's a long selection. Choose a scene or a few paragraphs at a time."); return; }
+		const file = this.activeCm()?.mv.file;
+		if (!file) return;
+		const full = editor.getValue();
+		const before = full.slice(Math.max(0, from - 1500), from);
+		const after = full.slice(from + text.length, from + text.length + 800);
+		this.run("Improve passage", async () => {
+			const root = storyRoot(this.app, file);
+			const ctx = root ? await storyContext(this.app, root, file, full) : null;
+			const res = await this.ai.json<any>(P.improvePrompt(this.settings.feedbackLanguage),
+				[ctx?.overview && `STORY OVERVIEW:\n${ctx.overview}`,
+					ctx?.names.length && `Character and place names: ${ctx.names.join(", ")}`,
+					`TEXT BEFORE THE PASSAGE (context only, don't rewrite):\n${before}`,
+					`PASSAGE TO IMPROVE:\n${text}`,
+					`TEXT AFTER (context only):\n${after}`].filter(Boolean).join("\n\n"),
+				{ maxTokens: Math.min(8000, 1500 + Math.ceil(text.length / 2) * 3), temperature: 0.6 });
+			const options = (res.options ?? []).filter((o: any) => o?.text).map((o: any) => ({ label: String(o.label ?? ""), text: String(o.text), why: String(o.why ?? "") }));
+			return { kind: "improve", file, original: text, from, feedback: String(res.feedback ?? ""), options };
+		});
+	}
+
+	private review() {
+		const c = this.currentChapter();
+		if (!c) return;
+		const prose = proseOnly(c.text);
+		if (prose.length < 200) { new Notice("This chapter is too short to review yet."); return; }
+		this.run(`Reviewing ${c.file.basename}`, async () => {
+			const ctx = c.root ? contextBlock(await storyContext(this.app, c.root, c.file, c.text)) : "";
+			const res = await this.ai.json<any>(P.reviewPrompt(this.settings.feedbackLanguage),
+				`${ctx}\n\nCHAPTER "${c.file.basename}":\n${prose}`, { maxTokens: 8000, temperature: 0.4 });
+			return {
+				kind: "review", file: c.file, summary: String(res.summary ?? ""),
+				strengths: (res.strengths ?? []).map(String),
+				notes: (res.notes ?? []).map((n: any) => ({ area: String(n.area ?? ""), note: String(n.note ?? "") })),
+				passages: (res.passages ?? []).filter((p: any) => p?.quote).map((p: any) => ({ quote: String(p.quote), problem: String(p.problem ?? ""), suggestion: String(p.suggestion ?? "") })),
+			};
+		});
+	}
+
+	private continuity() {
+		const c = this.currentChapter();
+		if (!c) return;
+		if (!c.root) { new Notice("Continuity needs a story folder with a Story Bible. Plan a story first."); return; }
+		this.run(`Checking continuity of ${c.file.basename}`, async () => {
+			const ctx = contextBlock(await storyContext(this.app, c.root!, c.file, c.text));
+			const res = await this.ai.json<any>(P.continuityPrompt(this.settings.feedbackLanguage),
+				`${ctx}\n\nCHAPTER "${c.file.basename}":\n${proseOnly(c.text)}`, { maxTokens: 6000, temperature: 0.1 });
+			return {
+				kind: "continuity", file: c.file,
+				issues: (res.issues ?? []).filter((i: any) => i?.quote).map((i: any) => ({ quote: String(i.quote), problem: String(i.problem ?? ""), source: String(i.source ?? ""), suggestion: String(i.suggestion ?? "") })),
+			};
+		});
+	}
+
+	private finish() {
+		const c = this.currentChapter();
+		if (!c) return;
+		if (!c.root) { new Notice("This needs a story folder with a Story Bible. Plan a story first."); return; }
+		const file = c.file;
+		this.run(`Finishing ${file.basename}`, async () => {
+			const ctx = await storyContext(this.app, c.root!, file, c.text);
+			const res = await this.ai.json<any>(P.finishChapterPrompt(this.settings.feedbackLanguage),
+				`NAMES ALREADY IN THE BIBLE: ${ctx.names.join(", ") || "(none)"}\n\nSTORY BIBLE:\n${ctx.bible}\n\nCHAPTER "${file.basename}":\n${proseOnly(c.text)}`,
+				{ maxTokens: 4000, temperature: 0.2 });
+			const summary = String(res.summary ?? "").trim();
+			if (summary) await this.app.fileManager.processFrontMatter(file, (fm) => { fm.summary = summary; fm.status = "written"; });
+			const conflicts: string[] = (res.conflicts ?? []).map(String).filter(Boolean);
+			const facts = (res.facts ?? []).filter((f: any) => f?.subject && f?.fact).map((f: any) => ({ subject: String(f.subject), kind: String(f.kind ?? "world"), fact: String(f.fact), isNew: !!f.isNew }));
+			return { kind: "finish", file, summary, conflicts, facts: dropConflicting(facts, conflicts) };
+		});
+	}
+
+	async addFact(chapter: TFile, fact: { subject: string; kind: string; fact: string }): Promise<string> {
+		const root = storyRoot(this.app, chapter);
+		if (!root) throw new Error("No story folder");
+		return addFact(this.app, root, fact, chapter);
+	}
+
+	async saveIdea(file: TFile | null, line: string): Promise<boolean> {
+		const root = file ? storyRoot(this.app, file) : null;
+		if (!root) { new Notice("Open a note inside a story folder to save ideas to it."); return false; }
+		await appendToStory(this.app, root, "Ideas", `- ${line}`);
+		return true;
+	}
+
+	/** Run an action for the story of the open note (or the only story in the vault). */
+	private withStory(fn: (root: TFolder) => void) {
+		const file = this.lastMarkdownView()?.file ?? this.app.workspace.getActiveFile();
+		let root = storyRoot(this.app, file ?? null);
+		if (!root) {
+			const roots = new Set<TFolder>();
+			for (const f of this.app.vault.getMarkdownFiles()) { const r = storyRoot(this.app, f); if (r) roots.add(r); }
+			if (roots.size === 1) root = [...roots][0];
+		}
+		if (!root) { new Notice("Open a note inside your story folder first (one with a \"Story Bible\" folder)."); return; }
+		fn(root);
+	}
+
+	async openTutorial() {
+		let f = this.app.vault.getAbstractFileByPath(TUTORIAL_NAME);
+		if (!(f instanceof TFile)) f = await this.app.vault.create(TUTORIAL_NAME, TUTORIAL);
+		await this.app.workspace.getLeaf(false).openFile(f as TFile);
+	}
+
+	private marketing(root: TFolder) {
+		this.run("Marketing pack", async () => {
+			const chapters = chapterFiles(this.app, root);
+			if (!chapters.length) throw new Error("Write some chapters first.");
+			const ctx = await storyContext(this.app, root, null);
+			const first = await this.app.vault.read(chapters[0]);
+			const opening = excerpt(this.app, first, chapters[0].name, 1200);
+			const meta = storyMeta(this.app, root);
+			const m = await this.ai.json<any>(P.marketingPrompt(this.settings.feedbackLanguage),
+				[`BOOK TITLE: ${meta.title ?? root.name}${meta.subtitle ? ` (${meta.subtitle})` : ""}${meta.author ? `, by ${meta.author}` : ""}`,
+					`STORY OVERVIEW:\n${ctx.overview}`, `CHAPTER SUMMARIES:\n${ctx.earlier}`, `THE OPENING OF CHAPTER 1:\n${opening}`].join("\n\n"),
+				{ maxTokens: 6000, temperature: 0.7 });
+			const dir = `${root.path}/${PUBLISH}`;
+			const note = await writeText(this.app, `${dir}/Marketing pack.md`, marketingNote(meta, m, String(meta.cover?.palette ?? "night")));
+			await writeText(this.app, `${dir}/Excerpt.md`, excerpt(this.app, first, chapters[0].name));
+			await saveStoryMeta(this.app, root, { tagline: String(m.tagline ?? ""), blurb: String(m.blurb ?? "") });
+			await this.app.workspace.getLeaf(false).openFile(note);
+			new Notice("Marketing pack ready: read and edit it before using it. The blurb is now on the back of the paperback cover too (save the covers again).", 10000);
+			return null;
+		});
+	}
+
+	private brainstorm() {
+		const a = this.activeCm();
+		const file = a?.mv.file ?? null;
+		const text = a?.view.state.doc.toString() ?? "";
+		new BrainstormModal(this.app, (request) => this.run("Ideas", async () => {
+			const root = file ? storyRoot(this.app, file) : null;
+			const ctx = root ? contextBlock(await storyContext(this.app, root, file, text)) : "";
+			const current = file ? `CURRENT NOTE "${file.basename}" (most recent part):\n${proseOnly(text).slice(-12000)}` : "";
+			const res = await this.ai.json<any>(P.brainstormPrompt(this.settings.feedbackLanguage),
+				`${ctx}\n\n${current}\n\nTHE AUTHOR ASKS: ${request}`, { maxTokens: 3000, temperature: 0.9 });
+			return { kind: "ideas", file, request, ideas: (res.ideas ?? []).map((i: any) => ({ title: String(i.title ?? ""), idea: String(i.idea ?? ""), why: String(i.why ?? "") })) };
+		})).open();
+	}
+
+	private newStory() {
+		if (!this.ai.ready) { new Notice("Add your DeepSeek API key in Settings → Story Companion first."); return; }
+		const active = this.app.workspace.getActiveFile();
+		const def = active?.parent && !active.parent.isRoot() ? active.parent.path : "";
+		new NewStoryModal(this.app, def, async (v) => {
+			const notice = new Notice("Planning your story… this can take a minute.", 0);
+			try {
+				const plan = await this.ai.json<any>(P.planStoryPrompt(this.settings.feedbackLanguage),
+					[`THE AUTHOR'S STORY:\n${v.idea.trim()}`,
+						v.title.trim() && `TITLE: ${v.title.trim()}`,
+						v.chapters.trim() && `NUMBER OF CHAPTERS: ${v.chapters.trim()}`,
+						v.notes.trim() && `OTHER NOTES FROM THE AUTHOR: ${v.notes.trim()}`].filter(Boolean).join("\n\n"),
+					{ maxTokens: 16000, temperature: 0.7 });
+				if (v.title.trim()) plan.title = v.title.trim();
+				if (!Array.isArray(plan.chapters) || !plan.chapters.length) throw new Error("The plan came back without chapters. Please try again.");
+				const story = await writeStory(this.app, v.folder, plan, v.idea);
+				notice.hide();
+				await this.app.workspace.getLeaf(false).openFile(story);
+				new Notice(`"${plan.title}" is ready: ${plan.chapters.length} chapters and a story bible. Change anything you like.`, 8000);
+			} catch (e) {
+				notice.hide();
+				new Notice(`Couldn't plan the story: ${(e as Error).message}`, 10000);
+			}
+		}).open();
+	}
+}

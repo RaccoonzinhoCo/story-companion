@@ -1,0 +1,326 @@
+import { App, Modal, Notice, Setting, TFile, TFolder, normalizePath } from "obsidian";
+import { Book, BookMeta, parseChapter, wordCount } from "./book";
+import { TRIMS, buildDocx, buildEpub, buildPdf } from "./export";
+import { CoverOptions, PALETTES, TEMPLATES, drawFront, drawWrap, wrapSize } from "./cover";
+import { chapterFiles } from "./story";
+import { safeFileName } from "./text";
+
+export const PUBLISH = "Publish";
+
+// ---------- shared helpers ----------
+
+export function storyNote(app: App, root: TFolder): TFile | null {
+	const f = app.vault.getAbstractFileByPath(normalizePath(`${root.path}/Story.md`));
+	return f instanceof TFile ? f : null;
+}
+
+export function storyMeta(app: App, root: TFolder): Record<string, any> {
+	const f = storyNote(app, root);
+	return (f && app.metadataCache.getFileCache(f)?.frontmatter) ?? {};
+}
+
+export async function saveStoryMeta(app: App, root: TFolder, values: Record<string, unknown>) {
+	let f = storyNote(app, root);
+	if (!f) f = await app.vault.create(normalizePath(`${root.path}/Story.md`), `# ${root.name}\n`);
+	await app.fileManager.processFrontMatter(f, (fm) => { for (const [k, v] of Object.entries(values)) fm[k] = v; });
+}
+
+async function writeBinary(app: App, path: string, data: ArrayBuffer | Uint8Array) {
+	const p = normalizePath(path);
+	const folder = p.split("/").slice(0, -1).join("/");
+	if (folder && !app.vault.getAbstractFileByPath(folder)) await app.vault.createFolder(folder);
+	const buf = data instanceof Uint8Array ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer : data;
+	const existing = app.vault.getAbstractFileByPath(p);
+	if (existing instanceof TFile) await app.vault.modifyBinary(existing, buf);
+	else await app.vault.createBinary(p, buf);
+}
+
+export async function writeText(app: App, path: string, text: string): Promise<TFile> {
+	const p = normalizePath(path);
+	const folder = p.split("/").slice(0, -1).join("/");
+	if (folder && !app.vault.getAbstractFileByPath(folder)) await app.vault.createFolder(folder);
+	const existing = app.vault.getAbstractFileByPath(p);
+	if (existing instanceof TFile) { await app.vault.process(existing, () => text); return existing; }
+	return app.vault.create(p, text);
+}
+
+function canvasPng(canvas: HTMLCanvasElement): Promise<ArrayBuffer> {
+	return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? b.arrayBuffer().then(resolve, reject) : reject(new Error("Couldn't create the image"))), "image/png"));
+}
+
+export async function loadImage(app: App, path: string): Promise<HTMLImageElement | null> {
+	const f = app.vault.getAbstractFileByPath(path);
+	if (!(f instanceof TFile)) return null;
+	const img = new Image();
+	img.src = app.vault.getResourcePath(f);
+	try { await img.decode(); return img; } catch { return null; }
+}
+
+/** Collect the book from the story folder. */
+export async function collectBook(app: App, root: TFolder, meta: BookMeta, onlyWritten: boolean): Promise<{ book: Book; skipped: number }> {
+	const chapters = [];
+	let skipped = 0;
+	for (const f of chapterFiles(app, root)) {
+		const fm = app.metadataCache.getFileCache(f)?.frontmatter;
+		if (onlyWritten && fm?.status !== "written") { skipped++; continue; }
+		const c = parseChapter(await app.vault.read(f), f.name);
+		if (!c.blocks.some((b) => b.type === "p")) { skipped++; continue; }    // only a plan, nothing written yet
+		chapters.push(c);
+	}
+	return { book: { meta, chapters }, skipped };
+}
+
+// ---------- Export ----------
+
+export class ExportModal extends Modal {
+	constructor(app: App, private root: TFolder) { super(app); }
+
+	onOpen() {
+		const fm = storyMeta(this.app, this.root);
+		const v = {
+			title: String(fm.title ?? this.root.name), subtitle: String(fm.subtitle ?? ""), author: String(fm.author ?? ""),
+			language: String(fm.language ?? "en"), dedication: String(fm.dedication ?? ""), copyright: String(fm.copyright ?? ""),
+			trim: String(fm["print-trim"] ?? "6x9"), epub: true, pdf: true, docx: true, onlyWritten: false, recto: false,
+		};
+		const { contentEl: el } = this;
+		this.setTitle("Export book");
+		el.addClass("sc-modal");
+		el.createEl("p", { cls: "sc-muted", text: `Chapters are taken from the "Chapters" folder in order, without plan boxes, comments or links. Files go to "${this.root.name}/${PUBLISH}".` });
+		new Setting(el).setName("Title").addText((t) => t.setValue(v.title).onChange((x) => (v.title = x)));
+		new Setting(el).setName("Subtitle").setDesc("Optional").addText((t) => t.setValue(v.subtitle).onChange((x) => (v.subtitle = x)));
+		new Setting(el).setName("Author name").addText((t) => t.setValue(v.author).setPlaceholder("Your pen name").onChange((x) => (v.author = x)));
+		new Setting(el).setName("Language code").setDesc("en, it, es, fr, de, pt... (for e-readers and hyphenation)")
+			.addText((t) => t.setValue(v.language).onChange((x) => (v.language = x.trim() || "en")));
+		new Setting(el).setName("Dedication").setDesc("Optional").addTextArea((t) => t.setValue(v.dedication).onChange((x) => (v.dedication = x)));
+		new Setting(el).setName("Copyright page").setDesc("Leave empty for \"Copyright © year author. All rights reserved.\"")
+			.addTextArea((t) => t.setValue(v.copyright).onChange((x) => (v.copyright = x)));
+		new Setting(el).setName("Formats").setHeading();
+		new Setting(el).setName("EPUB (e-readers, phones, stores)").addToggle((t) => t.setValue(v.epub).onChange((x) => (v.epub = x)));
+		new Setting(el).setName("Print-ready PDF (paperback interior)").addToggle((t) => t.setValue(v.pdf).onChange((x) => (v.pdf = x)));
+		new Setting(el).setName("Trim size (PDF and DOCX)").addDropdown((d) => {
+			for (const [k, t] of Object.entries(TRIMS)) d.addOption(k, t.label);
+			d.setValue(v.trim).onChange((x) => (v.trim = x));
+		});
+		new Setting(el).setName("Start chapters on right-hand pages").setDesc("Traditional, but adds blank pages.").addToggle((t) => t.setValue(v.recto).onChange((x) => (v.recto = x)));
+		new Setting(el).setName("DOCX (Word, editors, KDP)").addToggle((t) => t.setValue(v.docx).onChange((x) => (v.docx = x)));
+		new Setting(el).setName("Only chapters marked \"written\"").setDesc("\"Finish chapter\" marks a chapter as written. Off = every chapter that has text.")
+			.addToggle((t) => t.setValue(v.onlyWritten).onChange((x) => (v.onlyWritten = x)));
+		new Setting(el).addButton((b) => b.setButtonText("Export").setCta().onClick(async () => {
+			if (!v.author.trim()) { new Notice("Add the author name first."); return; }
+			b.setDisabled(true).setButtonText("Exporting…");
+			try { await this.run(v); this.close(); } catch (e) { new Notice(`Export failed: ${(e as Error).message}`, 10000); b.setDisabled(false).setButtonText("Export"); }
+		}));
+	}
+
+	private async run(v: any) {
+		const app = this.app, root = this.root;
+		await saveStoryMeta(app, root, { title: v.title, subtitle: v.subtitle, author: v.author, language: v.language, dedication: v.dedication, copyright: v.copyright, "print-trim": v.trim });
+		const meta: BookMeta = { title: v.title.trim(), subtitle: v.subtitle.trim(), author: v.author.trim(), language: v.language, dedication: v.dedication.trim(), copyright: v.copyright.trim() };
+		const { book, skipped } = await collectBook(app, root, meta, v.onlyWritten);
+		if (!book.chapters.length) throw new Error("No chapters with text yet.");
+		const base = `${root.path}/${PUBLISH}/${safeFileName(meta.title)}`;
+		const made: string[] = [];
+		const coverFile = app.vault.getAbstractFileByPath(normalizePath(`${root.path}/${PUBLISH}/cover-ebook.png`));
+		if (v.epub) {
+			const cover = coverFile instanceof TFile ? new Uint8Array(await app.vault.readBinary(coverFile)) : undefined;
+			await writeBinary(app, `${base}.epub`, buildEpub(book, cover)); made.push("EPUB" + (cover ? " (with cover)" : ""));
+		}
+		if (v.docx) { await writeBinary(app, `${base}.docx`, buildDocx(book, TRIMS[v.trim])); made.push("DOCX"); }
+		let extra = "";
+		if (v.pdf) {
+			const r = await buildPdf(book, TRIMS[v.trim], { rectoChapters: v.recto });
+			await writeBinary(app, `${base} (print ${v.trim}).pdf`, r.bytes);
+			await saveStoryMeta(app, root, { "print-pages": r.pages });
+			made.push(`PDF (${r.pages} pages)`);
+			if (r.lostChars) extra = ` ${r.lostChars} character(s) can't be shown by the print font and became "?": check the PDF.`;
+		}
+		new Notice(`Exported ${book.chapters.length} chapters (${wordCount(book).toLocaleString()} words): ${made.join(", ")}.${skipped ? ` ${skipped} chapter(s) without text were skipped.` : ""}${extra}`, 12000);
+	}
+
+	onClose() { this.contentEl.empty(); }
+}
+
+// ---------- Cover ----------
+
+export class CoverModal extends Modal {
+	private o!: CoverOptions & { imagePath: string };
+	private preview!: HTMLCanvasElement;
+
+	constructor(app: App, private root: TFolder) { super(app); }
+
+	async onOpen() {
+		const fm = storyMeta(this.app, this.root);
+		const saved = (fm.cover ?? {}) as Record<string, any>;
+		this.o = {
+			template: saved.template ?? "sea", palette: saved.palette ?? "night", seed: saved.seed ?? 7,
+			title: String(fm.title ?? this.root.name), subtitle: String(fm.subtitle ?? ""), author: String(fm.author ?? ""),
+			tagline: String(saved.tagline ?? fm.tagline ?? ""), imagePath: saved.image ?? "", image: null,
+		};
+		if (this.o.imagePath) this.o.image = await loadImage(this.app, this.o.imagePath);
+		const { contentEl: el } = this;
+		this.setTitle("Design a cover");
+		el.addClass("sc-modal"); el.addClass("sc-cover-modal");
+		const wrap = el.createDiv({ cls: "sc-cover-wrap" });
+		this.preview = wrap.createEl("canvas", { cls: "sc-cover-preview" });
+		this.preview.width = 400; this.preview.height = 640;
+		const form = wrap.createDiv({ cls: "sc-cover-form" });
+		const redraw = () => this.draw();
+		new Setting(form).setName("Style").addDropdown((d) => { for (const [k, t] of Object.entries(TEMPLATES)) d.addOption(k, t); d.setValue(this.o.template).onChange((x) => { this.o.template = x; redraw(); }); });
+		new Setting(form).setName("Colours").addDropdown((d) => { for (const [k, p] of Object.entries(PALETTES)) d.addOption(k, p.name); d.setValue(this.o.palette).onChange((x) => { this.o.palette = x; redraw(); }); });
+		const images = this.app.vault.getFiles().filter((f) => /^(png|jpe?g|webp)$/i.test(f.extension) && !f.path.includes(`/${PUBLISH}/`))
+			.sort((a, b) => Number(b.path.startsWith(this.root.path)) - Number(a.path.startsWith(this.root.path)) || a.path.localeCompare(b.path));
+		new Setting(form).setName("Your drawing").setDesc("An image from your vault (drag one into Obsidian first). Used by \"Your drawing\" and \"Minimal\".")
+			.addDropdown((d) => {
+				d.addOption("", "(none)");
+				for (const f of images.slice(0, 300)) d.addOption(f.path, f.path);
+				d.setValue(this.o.imagePath).onChange(async (x) => { this.o.imagePath = x; this.o.image = x ? await loadImage(this.app, x) : null; redraw(); });
+			});
+		new Setting(form).setName("Title").addText((t) => t.setValue(this.o.title).onChange((x) => { this.o.title = x; redraw(); }));
+		new Setting(form).setName("Subtitle").addText((t) => t.setValue(this.o.subtitle).onChange((x) => { this.o.subtitle = x; redraw(); }));
+		new Setting(form).setName("Author").addText((t) => t.setValue(this.o.author).onChange((x) => { this.o.author = x; redraw(); }));
+		new Setting(form).setName("Tagline").setDesc("Optional line near the bottom").addText((t) => t.setValue(this.o.tagline).onChange((x) => { this.o.tagline = x; redraw(); }));
+		new Setting(form)
+			.addButton((b) => b.setButtonText("Shuffle").setTooltip("A different variation of the same style").onClick(() => { this.o.seed = Math.floor(Math.random() * 1e6) + 1; redraw(); }))
+			.addButton((b) => b.setButtonText("Save covers").setCta().onClick(async () => {
+				b.setDisabled(true).setButtonText("Saving…");
+				try { await this.save(); this.close(); } catch (e) { new Notice(`Couldn't save: ${(e as Error).message}`, 10000); b.setDisabled(false).setButtonText("Save covers"); }
+			}));
+		this.draw();
+	}
+
+	private draw() {
+		const ctx = this.preview.getContext("2d")!;
+		ctx.clearRect(0, 0, 400, 640);
+		drawFront(ctx, 400, 640, this.o);
+	}
+
+	private async save() {
+		const app = this.app, root = this.root, o = this.o;
+		const fm = storyMeta(app, root);
+		await saveStoryMeta(app, root, {
+			title: o.title, subtitle: o.subtitle, author: o.author,
+			cover: { template: o.template, palette: o.palette, seed: o.seed, tagline: o.tagline, image: o.imagePath },
+		});
+		const dir = `${root.path}/${PUBLISH}`;
+		const render = async (w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => void) => {
+			const c = document.createElement("canvas"); c.width = w; c.height = h;
+			draw(c.getContext("2d")!);
+			return canvasPng(c);
+		};
+		await writeBinary(app, `${dir}/cover-ebook.png`, await render(1600, 2560, (ctx) => drawFront(ctx, 1600, 2560, o)));
+		await writeBinary(app, `${dir}/cover-itch-630x500.png`, await render(1260, 1000, (ctx) => drawFront(ctx, 1260, 1000, o)));
+		const made = ["e-book (1600 x 2560)", "itch.io (630 x 500, saved at 2x)"];
+		const pages = Number(fm["print-pages"]);
+		const trim = TRIMS[String(fm["print-trim"] ?? "6x9")] ?? TRIMS["6x9"];
+		if (pages > 0) {
+			const z = wrapSize(trim.w, trim.h, pages);
+			const blurb = String(fm.blurb ?? "");
+			await writeBinary(app, `${dir}/cover-paperback-wrap.png`, await render(z.w, z.h, (ctx) => drawWrap(ctx, trim.w, trim.h, pages, { ...o, blurb })));
+			made.push(`paperback wrap (${z.wIn.toFixed(3)} x ${z.hIn.toFixed(3)} in, spine ${z.spine.toFixed(3)} in)`);
+		}
+		new Notice(`Covers saved in ${root.name}/${PUBLISH}: ${made.join(", ")}.${pages > 0 ? "" : " Export the PDF once to also get the paperback wrap cover (it needs the page count)."}`, 12000);
+	}
+
+	onClose() { this.contentEl.empty(); }
+}
+
+// ---------- Marketing pack ----------
+
+export function excerpt(app: App, chapterText: string, fileName: string, words = 2500): string {
+	const c = parseChapter(chapterText, fileName);
+	const out: string[] = [];
+	let n = 0;
+	for (const b of c.blocks) {
+		if (n >= words) break;
+		if (b.type === "break") out.push("* * *");
+		else if (b.type === "h") out.push(`## ${b.text}`);
+		else {
+			const t = b.runs.map((r) => (r.b && r.i ? `***${r.text}***` : r.b ? `**${r.text}**` : r.i ? `*${r.text}*` : r.text)).join("");
+			out.push(t); n += t.split(/\s+/).length;
+		}
+	}
+	return `# ${c.title}\n\n${out.join("\n\n")}${n >= words ? "\n\n*(continued in the book)*" : ""}\n`;
+}
+
+export function marketingNote(meta: Record<string, any>, m: any, paletteKey: string): string {
+	const p = PALETTES[paletteKey] ?? PALETTES.night;
+	const list = (a: unknown) => (Array.isArray(a) ? a.map((x) => `- ${x}`).join("\n") : "");
+	const title = String(meta.title ?? "Your book");
+	return `# Marketing pack: ${title}
+
+> [!info] Written by AI from your story notes: read and edit everything before you use it. It never invents reviews or awards, and the public copy avoids spoilers.
+
+## Tagline
+${m.tagline ?? ""}
+
+## Blurb (back cover / store description)
+${m.blurb ?? ""}
+
+## Short description (itch.io, max ~110 characters)
+${m.shortDescription ?? ""}
+
+## Store page
+${m.storePage ?? ""}
+
+## Keywords (Amazon KDP allows 7)
+${list(m.keywords)}
+
+## Categories
+${list(m.categories)}
+
+## Tags (itch.io allows 10)
+${Array.isArray(m.tags) ? m.tags.join(", ") : ""}
+
+## Who it's for
+${m.audience ?? ""}
+
+## Launch post / devlog
+${m.announcement ?? ""}
+
+## Reddit post
+**Title:** ${m.reddit?.title ?? ""}
+
+${m.reddit?.body ?? ""}
+
+> [!warning] Check each community's self-promotion rules before posting, and space posts out over a week or two.
+
+## Social posts
+${Array.isArray(m.social) ? m.social.map((s: string, i: number) => `${i + 1}. ${s}`).join("\n\n") : ""}
+
+## Tips for this launch
+${list(m.notes)}
+
+---
+
+## Store page colours (match your cover)
+- Background: \`${p.bg1}\`
+- Second background: \`${p.bg2}\`
+- Text: \`${p.ink}\`
+- Links and buttons: \`${p.accent}\`
+
+## Files to upload (all in this Publish folder)
+- **Cover:** \`cover-ebook.png\` (stores, EPUB), \`cover-itch-630x500.png\` (itch.io cover image), \`cover-paperback-wrap.png\` (KDP paperback)
+- **Book:** the \`.epub\` (e-readers, phones), the print \`.pdf\` (paperback interior, or a PDF edition), the \`.docx\` (KDP also accepts it)
+- **Excerpt:** \`Excerpt.md\`: a free sample. Paste it into a devlog, or export it as a free PDF.
+
+## itch.io upload checklist
+1. *Create new project* → Kind: **Downloadable**, Classification: **Books**.
+2. Title, the short description, the cover image, and the store page above.
+3. Pricing: your price, or *No payments* / *Donate* for a first book to build readers.
+4. Uploads: the EPUB and the PDF.
+5. Genre and tags from this note; set the page colours under *Edit theme*.
+6. **AI disclosure:** answer honestly (see below).
+7. Save as draft, check the page in a private window, then publish.
+
+## Amazon KDP checklist (e-book and paperback)
+1. kdp.amazon.com → *Create* → **Kindle eBook**: title, subtitle, author, the blurb, the 7 keywords, 2-3 categories.
+2. Manuscript: upload the EPUB (or DOCX). Cover: \`cover-ebook.png\`. Preview it in the online previewer.
+3. **Paperback**: same details; trim size = the one you exported; interior = the print PDF; cover = \`cover-paperback-wrap.png\` ("Upload a cover you already have"). Check it in the print previewer.
+4. Pricing and territories, then publish. Order a proof copy of the paperback before announcing it.
+
+## AI disclosure: be honest
+You wrote this book. Story Companion only *suggested* corrections and rewrites you chose to accept, and the cover was drawn by code (and your own drawing), not by an image AI.
+- **Amazon KDP** separates AI-*generated* content (must be disclosed) from AI-*assisted* editing of your own text. Read KDP's current content guidelines when you publish and answer for what you actually used.
+- **itch.io** asks about AI-generated content when you create the page. If you accepted many AI rewrites, say so in the description (for example: "Written by me; edited with AI-assisted suggestions").
+`;
+}

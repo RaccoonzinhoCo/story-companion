@@ -1,0 +1,42 @@
+# Story Companion (Obsidian plugin)
+
+A writing companion for authors who write their own books. **You write; it suggests.** It never rewrites your chapters on its own.
+
+## What it does
+- **Plan a story from an idea.** Tell your story in a few lines. It creates a story folder with a story bible (one note per character and place, world rules, timeline, outline), a chapter plan, open questions and ideas. Each chapter note has its plan in a collapsed "plan" box.
+- **Suggestions as you write.** When you pause, the paragraph you just wrote is checked. Spelling, grammar, punctuation, dialogue and "could be written better" problems are underlined. Tap one to see the fix and why, then Apply or Ignore.
+- **Improve a passage.** Select a phrase, paragraph or scene. You get feedback and three different rewrites, each explaining what changed so you learn from it.
+- **Review a chapter.** What works, big-picture notes (pacing, clarity, tension...), and passages worth reworking, with one-tap apply.
+- **Check continuity.** Compares the chapter with the bible and earlier chapters: changed eye colours, timeline slips, characters knowing things too early.
+- **Finish a chapter.** Saves a summary in the chapter's properties (used by later continuity checks) and suggests new facts to add to the bible.
+- **Ideas.** Ask for what could happen next, a stronger ending, a twist, a subplot...
+- **Covers drawn by code, no AI images.** Five styles (night sea, sunrise, minimal, art deco, your own drawing), six palettes, shuffle for variations. Saves an e-book cover (1600 x 2560), an itch.io cover (630 x 500) and a paperback wrap with spine and barcode space.
+- **Export.** EPUB 3 (passes EPUBCheck), a print-ready paperback PDF (trim sizes 5 x 8, 5.5 x 8.5, 6 x 9, A5; mirrored margins, justified text, page numbers) and DOCX.
+- **Marketing pack.** Tagline, blurb, store page, KDP keywords and categories, itch.io tags, launch post, Reddit and social posts, an excerpt, and upload checklists. It never invents reviews or awards.
+
+Full guide: [TUTORIAL.md](TUTORIAL.md) (also created in your vault the first time the plugin runs).
+
+Works on Windows, Mac, Linux, Android and iPhone. Uses your own DeepSeek API key (platform.deepseek.com).
+
+## Privacy, network use and costs
+- **Account and payment.** The AI features need an API key from DeepSeek (platform.deepseek.com), a paid service billed by DeepSeek per use. The plugin itself is free and has no account, ads or payments of its own. Covers and export work without a key.
+- **Network use.** When you use an AI feature (live suggestions, improve, review, continuity, finish chapter, ideas, story planning, marketing pack), the text it needs is sent to the API address in the settings (`https://api.deepseek.com` by default; any OpenAI-compatible address can be set). That is the paragraph or selection you're working on and, for chapter-level features, the chapter, your story bible notes and the summaries of earlier chapters. Nothing is sent anywhere else.
+- **No telemetry.** The plugin collects no analytics. The usage counter in the settings is counted on your device only.
+- **Your key.** It's stored in this vault's plugin data (`.obsidian/plugins/story-companion/data.json`). Don't share that folder.
+- **Files.** The plugin only reads and writes notes and files inside your vault (story folders and their `Publish` folder).
+
+## Install
+**From Obsidian:** Settings → Community plugins → Browse → search "Story Companion" → Install → Enable (once it's listed in the community directory).
+
+**Manually:**
+1. In your vault, create the folder `.obsidian/plugins/story-companion/`.
+2. Copy `main.js`, `manifest.json` and `styles.css` into it.
+3. In Obsidian: Settings → Community plugins → turn off Restricted mode if needed → enable **Story Companion**.
+4. Settings → Story Companion → paste your DeepSeek API key.
+5. Command palette (Ctrl/Cmd+P) → "Story Companion: Plan a new story from an idea".
+
+## Development
+Run the tools with node directly:
+- Build: `node node_modules/typescript/bin/tsc -noEmit -skipLibCheck` then `node esbuild.config.mjs production`
+- Tests: `node --test tests/`
+- Browser test of live underlines: build `tests/browser/harness.ts` (see the test script) and open `tests/browser/index.html`.

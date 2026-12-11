@@ -1,0 +1,256 @@
+import { ItemView, MarkdownView, Notice, TFile, WorkspaceLeaf, setIcon } from "obsidian";
+import type { EditorView } from "@codemirror/view";
+import type StoryCompanion from "./main";
+import { LiveIssue, applyIssue, issuesOf, removeIssue, setActive } from "./live";
+import { findQuote } from "./text";
+
+export const PANEL_VIEW = "story-companion-panel";
+
+/** A result shown in the panel. Each kind is rendered differently. */
+export type PanelResult =
+	| { kind: "loading"; title: string }
+	| { kind: "error"; title: string; message: string }
+	| { kind: "improve"; file: TFile; original: string; from: number; feedback: string; options: { label: string; text: string; why: string }[] }
+	| { kind: "review"; file: TFile; summary: string; strengths: string[]; notes: { area: string; note: string }[]; passages: { quote: string; problem: string; suggestion: string }[] }
+	| { kind: "continuity"; file: TFile; issues: { quote: string; problem: string; source: string; suggestion: string }[] }
+	| { kind: "finish"; file: TFile; summary: string; conflicts: string[]; facts: { subject: string; kind: string; fact: string; isNew: boolean; added?: string }[] }
+	| { kind: "ideas"; file: TFile | null; request: string; ideas: { title: string; idea: string; why: string }[] };
+
+const LABEL: Record<string, string> = { spelling: "Spelling", grammar: "Grammar", punctuation: "Punctuation", dialogue: "Dialogue", style: "Style" };
+
+export class CompanionPanel extends ItemView {
+	result: PanelResult | null = null;
+	private liveBox!: HTMLElement;
+	private resultBox!: HTMLElement;
+
+	constructor(leaf: WorkspaceLeaf, private plugin: StoryCompanion) { super(leaf); }
+	getViewType() { return PANEL_VIEW; }
+	getDisplayText() { return "Story Companion"; }
+	getIcon() { return "feather"; }
+
+	async onOpen() {
+		const root = this.contentEl;
+		root.empty();
+		root.addClass("sc-panel");
+		const actions = root.createDiv({ cls: "sc-actions" });
+		const act = (icon: string, label: string, cmd: string) => {
+			const b = actions.createEl("button", { cls: "sc-action", attr: { "aria-label": label } });
+			setIcon(b.createSpan(), icon);
+			b.createSpan({ text: label });
+			b.addEventListener("click", () => (this.app as any).commands.executeCommandById(`story-companion:${cmd}`));
+		};
+		act("wand-2", "Improve passage", "improve-passage");
+		act("book-open-check", "Review chapter", "review-chapter");
+		act("link", "Check continuity", "check-continuity");
+		act("check-circle", "Finish chapter", "finish-chapter");
+		act("lightbulb", "Ideas", "brainstorm");
+		act("spell-check", "Check whole note", "check-whole-note");
+		act("image", "Design a cover", "design-cover");
+		act("book-down", "Export book", "export-book");
+		act("megaphone", "Marketing pack", "marketing-pack");
+		act("help-circle", "Tutorial", "open-tutorial");
+		this.resultBox = root.createDiv({ cls: "sc-result" });
+		this.liveBox = root.createDiv({ cls: "sc-live" });
+		this.renderResult();
+		this.renderLive();
+	}
+
+	show(result: PanelResult) { this.result = result; this.renderResult(); }
+
+	// ---------- live suggestions of the active note ----------
+
+	private activeEditor(): { view: EditorView; file: TFile } | null {
+		const mv = this.plugin.lastMarkdownView();
+		const cm = (mv?.editor as any)?.cm as EditorView | undefined;
+		return cm && mv?.file ? { view: cm, file: mv.file } : null;
+	}
+
+	renderLive() {
+		if (!this.liveBox) return;
+		const box = this.liveBox;
+		box.empty();
+		const ed = this.activeEditor();
+		const issues: LiveIssue[] = ed ? issuesOf(ed.view.state) : [];
+		const head = box.createDiv({ cls: "sc-section-title" });
+		head.setText(`Suggestions as you write${issues.length ? ` (${issues.length})` : ""}`);
+		if (!this.plugin.settings.liveCheck) { box.createDiv({ cls: "sc-muted", text: "Turned off in settings." }); return; }
+		if (!issues.length) { box.createDiv({ cls: "sc-muted", text: "Nothing to fix in what's been checked so far." }); return; }
+		for (const i of issues) {
+			const item = box.createDiv({ cls: "sc-item" });
+			item.createSpan({ cls: `sc-badge sc-${i.type}`, text: LABEL[i.type] ?? i.type });
+			const ch = item.createDiv({ cls: "sc-change" });
+			ch.createSpan({ cls: "sc-old", text: i.quote });
+			ch.createSpan({ text: " → " });
+			ch.createSpan({ cls: "sc-new", text: i.suggestion });
+			if (i.reason) item.createDiv({ cls: "sc-reason", text: i.reason });
+			const row = item.createDiv({ cls: "sc-buttons" });
+			this.button(row, "Apply", true, () => applyIssue(ed!.view, i.id));
+			this.button(row, "Show", false, () => {
+				ed!.view.dispatch({ selection: { anchor: i.from }, scrollIntoView: true, effects: setActive.of(i.id) });
+				ed!.view.focus();
+			});
+			this.button(row, "Ignore", false, () => { this.plugin.ignore(i.key); ed!.view.dispatch({ effects: removeIssue.of(i.id) }); });
+		}
+	}
+
+	// ---------- action results ----------
+
+	private renderResult() {
+		if (!this.resultBox) return;
+		const box = this.resultBox;
+		box.empty();
+		const r = this.result;
+		if (!r) {
+			box.createDiv({ cls: "sc-muted", text: "Select a passage and choose \"Improve passage\", or run any action above on the open chapter." });
+			return;
+		}
+		const title = (t: string) => {
+			const h = box.createDiv({ cls: "sc-section-title" });
+			h.setText(t);
+			const x = h.createEl("button", { cls: "sc-close clickable-icon", attr: { "aria-label": "Close" } });
+			setIcon(x, "x");
+			x.addEventListener("click", () => this.show(null as any));
+		};
+		switch (r.kind) {
+			case "loading":
+				title(r.title);
+				box.createDiv({ cls: "sc-loading", text: "Thinking…" });
+				break;
+			case "error":
+				title(r.title);
+				box.createDiv({ cls: "sc-error", text: r.message });
+				break;
+			case "improve": {
+				title("Improve passage");
+				box.createDiv({ cls: "sc-feedback", text: r.feedback });
+				for (const o of r.options) {
+					const item = box.createDiv({ cls: "sc-item" });
+					item.createDiv({ cls: "sc-label", text: o.label });
+					item.createDiv({ cls: "sc-rewrite", text: o.text });
+					if (o.why) item.createDiv({ cls: "sc-reason", text: o.why });
+					const row = item.createDiv({ cls: "sc-buttons" });
+					this.button(row, "Use this", true, async () => {
+						if (await this.replace(r.file, r.original, o.text, r.from)) this.show({ ...r, options: [] , feedback: "Applied. Undo with Ctrl/Cmd+Z if you change your mind." });
+					});
+					this.button(row, "Copy", false, () => { navigator.clipboard.writeText(o.text); new Notice("Copied"); });
+				}
+				break;
+			}
+			case "review": {
+				title(`Review: ${r.file.basename}`);
+				if (r.summary) box.createDiv({ cls: "sc-feedback", text: r.summary });
+				if (r.strengths.length) {
+					box.createDiv({ cls: "sc-sub", text: "What works" });
+					const ul = box.createEl("ul", { cls: "sc-list" });
+					r.strengths.forEach((s) => ul.createEl("li", { text: s }));
+				}
+				if (r.notes.length) {
+					box.createDiv({ cls: "sc-sub", text: "Notes" });
+					for (const n of r.notes) {
+						const item = box.createDiv({ cls: "sc-item" });
+						item.createSpan({ cls: "sc-badge", text: n.area });
+						item.createDiv({ text: n.note });
+					}
+				}
+				if (r.passages.length) box.createDiv({ cls: "sc-sub", text: "Passages to rework" });
+				for (const p of r.passages) this.quoteItem(box, r.file, p.quote, p.problem, p.suggestion);
+				break;
+			}
+			case "continuity": {
+				title(`Continuity: ${r.file.basename}`);
+				if (!r.issues.length) box.createDiv({ cls: "sc-feedback", text: "No contradictions found with the bible or earlier chapters." });
+				for (const i of r.issues) this.quoteItem(box, r.file, i.quote, `${i.problem}${i.source ? ` (${i.source})` : ""}`, i.suggestion);
+				break;
+			}
+			case "finish": {
+				title(`Finished: ${r.file.basename}`);
+				box.createDiv({ cls: "sc-sub", text: "Summary (saved in the chapter's properties)" });
+				box.createDiv({ cls: "sc-feedback", text: r.summary });
+				if (r.conflicts.length) {
+					box.createDiv({ cls: "sc-sub", text: "Possible mistakes (not added to the bible)" });
+					for (const c of r.conflicts) box.createDiv({ cls: "sc-item sc-warn", text: c });
+					box.createDiv({ cls: "sc-muted", text: "Fix them in the chapter, or update the bible yourself if the chapter is right. \"Check continuity\" shows where they are." });
+				}
+				if (r.facts.length) {
+					const sub = box.createDiv({ cls: "sc-sub", text: "New facts for the story bible" });
+					const all = sub.createEl("button", { text: "Add all", cls: "sc-inline" });
+					all.addEventListener("click", async () => {
+						for (const f of r.facts) if (!f.added) f.added = await this.plugin.addFact(r.file, f);
+						this.renderResult();
+					});
+				} else box.createDiv({ cls: "sc-muted", text: "No new facts to add to the bible." });
+				for (const f of r.facts) {
+					const item = box.createDiv({ cls: "sc-item" });
+					item.createSpan({ cls: "sc-badge", text: f.isNew ? `${f.subject} (new)` : f.subject });
+					item.createDiv({ text: f.fact });
+					const row = item.createDiv({ cls: "sc-buttons" });
+					if (f.added) row.createSpan({ cls: "sc-muted", text: `Added to ${f.added}` });
+					else this.button(row, "Add to bible", true, async () => { f.added = await this.plugin.addFact(r.file, f); this.renderResult(); });
+				}
+				break;
+			}
+			case "ideas": {
+				title("Ideas");
+				if (r.request) box.createDiv({ cls: "sc-muted", text: r.request });
+				for (const i of r.ideas) {
+					const item = box.createDiv({ cls: "sc-item" });
+					item.createDiv({ cls: "sc-label", text: i.title });
+					item.createDiv({ text: i.idea });
+					if (i.why) item.createDiv({ cls: "sc-reason", text: i.why });
+					const row = item.createDiv({ cls: "sc-buttons" });
+					this.button(row, "Save to Story ideas", false, async () => {
+						if (await this.plugin.saveIdea(r.file, `**${i.title}**: ${i.idea}`)) new Notice("Saved under \"Ideas\" in Story.md");
+					});
+				}
+				break;
+			}
+		}
+	}
+
+	private quoteItem(box: HTMLElement, file: TFile, quote: string, problem: string, suggestion: string) {
+		const item = box.createDiv({ cls: "sc-item" });
+		item.createDiv({ cls: "sc-quote", text: quote });
+		item.createDiv({ text: problem });
+		if (suggestion) {
+			item.createDiv({ cls: "sc-sub-small", text: "Suggestion" });
+			item.createDiv({ cls: "sc-rewrite", text: suggestion });
+		}
+		const row = item.createDiv({ cls: "sc-buttons" });
+		if (suggestion) this.button(row, "Apply", true, async () => {
+			if (await this.replace(file, quote, suggestion)) { item.addClass("sc-done"); row.empty(); row.createSpan({ cls: "sc-muted", text: "Applied" }); }
+		});
+		this.button(row, "Show", false, () => this.reveal(file, quote));
+	}
+
+	private button(row: HTMLElement, text: string, cta: boolean, fn: () => void) {
+		const b = row.createEl("button", { text, cls: cta ? "mod-cta" : "" });
+		b.addEventListener("click", fn);
+	}
+
+	private async editorFor(file: TFile): Promise<EditorView | null> {
+		let leaf = this.app.workspace.getLeavesOfType("markdown").find((l) => (l.view as MarkdownView).file?.path === file.path);
+		if (!leaf) { leaf = this.app.workspace.getLeaf(false); await leaf.openFile(file); }
+		const mv = leaf.view as MarkdownView;
+		if (mv.getMode() !== "source") await leaf.setViewState({ ...leaf.getViewState(), state: { ...leaf.getViewState().state, mode: "source" } });
+		return ((leaf.view as MarkdownView).editor as any)?.cm ?? null;
+	}
+
+	private async reveal(file: TFile, quote: string) {
+		const cm = await this.editorFor(file);
+		if (!cm) return;
+		const r = findQuote(cm.state.doc.toString(), quote);
+		if (!r) { new Notice("Couldn't find that passage anymore. It may have been edited."); return; }
+		cm.dispatch({ selection: { anchor: r[0], head: r[1] }, scrollIntoView: true });
+		cm.focus();
+	}
+
+	/** Replace `quote` with `text` in the file's open editor (so it can be undone). */
+	private async replace(file: TFile, quote: string, text: string, hint = 0): Promise<boolean> {
+		const cm = await this.editorFor(file);
+		if (!cm) return false;
+		const r = findQuote(cm.state.doc.toString(), quote, hint);
+		if (!r) { new Notice("Couldn't find that passage anymore. It may have been edited."); return false; }
+		cm.dispatch({ changes: { from: r[0], to: r[1], insert: text }, selection: { anchor: r[0], head: r[0] + text.length }, scrollIntoView: true });
+		return true;
+	}
+}
