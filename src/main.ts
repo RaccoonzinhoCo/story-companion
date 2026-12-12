@@ -3,10 +3,10 @@ import type { EditorView } from "@codemirror/view";
 import { AiClient, Usage } from "./ai";
 import { DEFAULT_SETTINGS, Settings, SettingsTab } from "./settings";
 import { LiveHost, checkerOf, liveExtension } from "./live";
-import { CompanionPanel, PANEL_VIEW, PanelResult } from "./panel";
+import { CompanionPanel, PANEL_VIEW, PanelResult, editorView } from "./panel";
 import { BrainstormModal, NewStoryModal } from "./modals";
 import * as P from "./prompts";
-import { PlacedIssue, RawIssue, dropConflicting, hash, placeIssues, proseBlocks, proseOnly } from "./text";
+import { PlacedIssue, RawIssue, arr, dropConflicting, hash, obj, objs, placeIssues, proseBlocks, proseOnly, str, strs } from "./text";
 import { addFact, appendToStory, bibleNames, chapterFiles, contextBlock, storyContext, storyRoot, writeStory } from "./story";
 import { CoverModal, ExportModal, PUBLISH, excerpt, marketingNote, saveStoryMeta, storyMeta, writeText } from "./publish";
 import { TUTORIAL, TUTORIAL_NAME } from "./tutorial";
@@ -21,7 +21,7 @@ export default class StoryCompanion extends Plugin {
 	private lastErrorAt = 0;
 
 	async onload() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, (await this.loadData()) as Partial<Settings> | null);
 		this.ai = new AiClient(() => this.settings, (u) => this.addUsage(u));
 		this.addSettingTab(new SettingsTab(this.app, this));
 		this.registerView(PANEL_VIEW, (leaf) => new CompanionPanel(leaf, this));
@@ -65,13 +65,13 @@ export default class StoryCompanion extends Plugin {
 		} });
 	}
 
-	onunload() { if (this.saveTimer !== null) { window.clearTimeout(this.saveTimer); this.saveData(this.settings); } }
+	onunload() { if (this.saveTimer !== null) { window.clearTimeout(this.saveTimer); void this.saveData(this.settings); } }
 
 	async saveSettings() { await this.saveData(this.settings); this.panel()?.renderLive(); }
 
 	private saveSoon() {
 		if (this.saveTimer !== null) return;
-		this.saveTimer = window.setTimeout(() => { this.saveTimer = null; this.saveData(this.settings); }, 5000);
+		this.saveTimer = window.setTimeout(() => { this.saveTimer = null; void this.saveData(this.settings); }, 5000);
 	}
 
 	private addUsage(u: Usage) {
@@ -121,7 +121,7 @@ export default class StoryCompanion extends Plugin {
 						{ maxTokens: 1500, temperature: 0.1 });
 					const issues = placeIssues(text, res.issues ?? []);
 					this.cache.set(hash(text), issues);
-					if (this.cache.size > 3000) this.cache.delete(this.cache.keys().next().value!);
+					if (this.cache.size > 3000) { const oldest = this.cache.keys().next(); if (!oldest.done) this.cache.delete(oldest.value); }
 					return issues;
 				} catch (e) {
 					// don't flood the screen while typing: one notice per minute at most
@@ -134,7 +134,7 @@ export default class StoryCompanion extends Plugin {
 
 	private activeCm(): { view: EditorView; mv: MarkdownView } | null {
 		const mv = this.lastMarkdownView();
-		const cm = (mv?.editor as any)?.cm as EditorView | undefined;
+		const cm = mv ? editorView(mv) : undefined;
 		return mv && cm ? { view: cm, mv } : null;
 	}
 
@@ -162,10 +162,11 @@ export default class StoryCompanion extends Plugin {
 		let leaf: WorkspaceLeaf | null = this.app.workspace.getLeavesOfType(PANEL_VIEW)[0] ?? null;
 		if (!leaf) {
 			leaf = this.app.workspace.getRightLeaf(false);
-			await leaf!.setViewState({ type: PANEL_VIEW, active: true });
+			if (!leaf) throw new Error("Couldn't open the companion panel.");
+			await leaf.setViewState({ type: PANEL_VIEW, active: true });
 		}
-		this.app.workspace.revealLeaf(leaf!);
-		return leaf!.view as CompanionPanel;
+		await this.app.workspace.revealLeaf(leaf);
+		return leaf.view as CompanionPanel;
 	}
 
 	/** Run an action: show "Thinking…" in the panel, then the result or a friendly error. */
@@ -204,18 +205,18 @@ export default class StoryCompanion extends Plugin {
 		const full = editor.getValue();
 		const before = full.slice(Math.max(0, from - 1500), from);
 		const after = full.slice(from + text.length, from + text.length + 800);
-		this.run("Improve passage", async () => {
+		void this.run("Improve passage", async () => {
 			const root = storyRoot(this.app, file);
 			const ctx = root ? await storyContext(this.app, root, file, full) : null;
-			const res = await this.ai.json<any>(P.improvePrompt(this.settings.feedbackLanguage),
+			const res = obj(await this.ai.json(P.improvePrompt(this.settings.feedbackLanguage),
 				[ctx?.overview && `STORY OVERVIEW:\n${ctx.overview}`,
 					ctx?.names.length && `Character and place names: ${ctx.names.join(", ")}`,
 					`TEXT BEFORE THE PASSAGE (context only, don't rewrite):\n${before}`,
 					`PASSAGE TO IMPROVE:\n${text}`,
 					`TEXT AFTER (context only):\n${after}`].filter(Boolean).join("\n\n"),
-				{ maxTokens: Math.min(8000, 1500 + Math.ceil(text.length / 2) * 3), temperature: 0.6 });
-			const options = (res.options ?? []).filter((o: any) => o?.text).map((o: any) => ({ label: String(o.label ?? ""), text: String(o.text), why: String(o.why ?? "") }));
-			return { kind: "improve", file, original: text, from, feedback: String(res.feedback ?? ""), options };
+				{ maxTokens: Math.min(8000, 1500 + Math.ceil(text.length / 2) * 3), temperature: 0.6 }));
+			const options = objs(res.options).filter((o) => str(o.text)).map((o) => ({ label: str(o.label), text: str(o.text), why: str(o.why) }));
+			return { kind: "improve", file, original: text, from, feedback: str(res.feedback), options };
 		});
 	}
 
@@ -224,15 +225,15 @@ export default class StoryCompanion extends Plugin {
 		if (!c) return;
 		const prose = proseOnly(c.text);
 		if (prose.length < 200) { new Notice("This chapter is too short to review yet."); return; }
-		this.run(`Reviewing ${c.file.basename}`, async () => {
+		void this.run(`Reviewing ${c.file.basename}`, async () => {
 			const ctx = c.root ? contextBlock(await storyContext(this.app, c.root, c.file, c.text)) : "";
-			const res = await this.ai.json<any>(P.reviewPrompt(this.settings.feedbackLanguage),
-				`${ctx}\n\nCHAPTER "${c.file.basename}":\n${prose}`, { maxTokens: 8000, temperature: 0.4 });
+			const res = obj(await this.ai.json(P.reviewPrompt(this.settings.feedbackLanguage),
+				`${ctx}\n\nCHAPTER "${c.file.basename}":\n${prose}`, { maxTokens: 8000, temperature: 0.4 }));
 			return {
-				kind: "review", file: c.file, summary: String(res.summary ?? ""),
-				strengths: (res.strengths ?? []).map(String),
-				notes: (res.notes ?? []).map((n: any) => ({ area: String(n.area ?? ""), note: String(n.note ?? "") })),
-				passages: (res.passages ?? []).filter((p: any) => p?.quote).map((p: any) => ({ quote: String(p.quote), problem: String(p.problem ?? ""), suggestion: String(p.suggestion ?? "") })),
+				kind: "review", file: c.file, summary: str(res.summary),
+				strengths: strs(res.strengths),
+				notes: objs(res.notes).map((n) => ({ area: str(n.area), note: str(n.note) })),
+				passages: objs(res.passages).filter((p) => str(p.quote)).map((p) => ({ quote: str(p.quote), problem: str(p.problem), suggestion: str(p.suggestion) })),
 			};
 		});
 	}
@@ -241,13 +242,14 @@ export default class StoryCompanion extends Plugin {
 		const c = this.currentChapter();
 		if (!c) return;
 		if (!c.root) { new Notice("Continuity needs a story folder with a Story Bible. Plan a story first."); return; }
-		this.run(`Checking continuity of ${c.file.basename}`, async () => {
-			const ctx = contextBlock(await storyContext(this.app, c.root!, c.file, c.text));
-			const res = await this.ai.json<any>(P.continuityPrompt(this.settings.feedbackLanguage),
-				`${ctx}\n\nCHAPTER "${c.file.basename}":\n${proseOnly(c.text)}`, { maxTokens: 6000, temperature: 0.1 });
+		const root = c.root;
+		void this.run(`Checking continuity of ${c.file.basename}`, async () => {
+			const ctx = contextBlock(await storyContext(this.app, root, c.file, c.text));
+			const res = obj(await this.ai.json(P.continuityPrompt(this.settings.feedbackLanguage),
+				`${ctx}\n\nCHAPTER "${c.file.basename}":\n${proseOnly(c.text)}`, { maxTokens: 6000, temperature: 0.1 }));
 			return {
 				kind: "continuity", file: c.file,
-				issues: (res.issues ?? []).filter((i: any) => i?.quote).map((i: any) => ({ quote: String(i.quote), problem: String(i.problem ?? ""), source: String(i.source ?? ""), suggestion: String(i.suggestion ?? "") })),
+				issues: objs(res.issues).filter((i) => str(i.quote)).map((i) => ({ quote: str(i.quote), problem: str(i.problem), source: str(i.source), suggestion: str(i.suggestion) })),
 			};
 		});
 	}
@@ -256,16 +258,16 @@ export default class StoryCompanion extends Plugin {
 		const c = this.currentChapter();
 		if (!c) return;
 		if (!c.root) { new Notice("This needs a story folder with a Story Bible. Plan a story first."); return; }
-		const file = c.file;
-		this.run(`Finishing ${file.basename}`, async () => {
-			const ctx = await storyContext(this.app, c.root!, file, c.text);
-			const res = await this.ai.json<any>(P.finishChapterPrompt(this.settings.feedbackLanguage),
+		const file = c.file, root = c.root;
+		void this.run(`Finishing ${file.basename}`, async () => {
+			const ctx = await storyContext(this.app, root, file, c.text);
+			const res = obj(await this.ai.json(P.finishChapterPrompt(this.settings.feedbackLanguage),
 				`NAMES ALREADY IN THE BIBLE: ${ctx.names.join(", ") || "(none)"}\n\nSTORY BIBLE:\n${ctx.bible}\n\nCHAPTER "${file.basename}":\n${proseOnly(c.text)}`,
-				{ maxTokens: 4000, temperature: 0.2 });
-			const summary = String(res.summary ?? "").trim();
-			if (summary) await this.app.fileManager.processFrontMatter(file, (fm) => { fm.summary = summary; fm.status = "written"; });
-			const conflicts: string[] = (res.conflicts ?? []).map(String).filter(Boolean);
-			const facts = (res.facts ?? []).filter((f: any) => f?.subject && f?.fact).map((f: any) => ({ subject: String(f.subject), kind: String(f.kind ?? "world"), fact: String(f.fact), isNew: !!f.isNew }));
+				{ maxTokens: 4000, temperature: 0.2 }));
+			const summary = str(res.summary).trim();
+			if (summary) await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => { fm.summary = summary; fm.status = "written"; });
+			const conflicts = strs(res.conflicts).filter(Boolean);
+			const facts = objs(res.facts).filter((f) => str(f.subject) && str(f.fact)).map((f) => ({ subject: str(f.subject), kind: str(f.kind, "world"), fact: str(f.fact), isNew: !!f.isNew }));
 			return { kind: "finish", file, summary, conflicts, facts: dropConflicting(facts, conflicts) };
 		});
 	}
@@ -297,27 +299,27 @@ export default class StoryCompanion extends Plugin {
 	}
 
 	async openTutorial() {
-		let f = this.app.vault.getAbstractFileByPath(TUTORIAL_NAME);
-		if (!(f instanceof TFile)) f = await this.app.vault.create(TUTORIAL_NAME, TUTORIAL);
-		await this.app.workspace.getLeaf(false).openFile(f as TFile);
+		const found = this.app.vault.getAbstractFileByPath(TUTORIAL_NAME);
+		const f = found instanceof TFile ? found : await this.app.vault.create(TUTORIAL_NAME, TUTORIAL);
+		await this.app.workspace.getLeaf(false).openFile(f);
 	}
 
 	private marketing(root: TFolder) {
-		this.run("Marketing pack", async () => {
+		void this.run("Marketing pack", async () => {
 			const chapters = chapterFiles(this.app, root);
 			if (!chapters.length) throw new Error("Write some chapters first.");
 			const ctx = await storyContext(this.app, root, null);
 			const first = await this.app.vault.read(chapters[0]);
 			const opening = excerpt(this.app, first, chapters[0].name, 1200);
 			const meta = storyMeta(this.app, root);
-			const m = await this.ai.json<any>(P.marketingPrompt(this.settings.feedbackLanguage),
-				[`BOOK TITLE: ${meta.title ?? root.name}${meta.subtitle ? ` (${meta.subtitle})` : ""}${meta.author ? `, by ${meta.author}` : ""}`,
+			const m = obj(await this.ai.json(P.marketingPrompt(this.settings.feedbackLanguage),
+				[`BOOK TITLE: ${str(meta.title, root.name)}${str(meta.subtitle) ? ` (${str(meta.subtitle)})` : ""}${str(meta.author) ? `, by ${str(meta.author)}` : ""}`,
 					`STORY OVERVIEW:\n${ctx.overview}`, `CHAPTER SUMMARIES:\n${ctx.earlier}`, `THE OPENING OF CHAPTER 1:\n${opening}`].join("\n\n"),
-				{ maxTokens: 6000, temperature: 0.7 });
+				{ maxTokens: 6000, temperature: 0.7 }));
 			const dir = `${root.path}/${PUBLISH}`;
-			const note = await writeText(this.app, `${dir}/Marketing pack.md`, marketingNote(meta, m, String(meta.cover?.palette ?? "night")));
+			const note = await writeText(this.app, `${dir}/Marketing pack.md`, marketingNote(meta, m, str(obj(meta.cover).palette, "night")));
 			await writeText(this.app, `${dir}/Excerpt.md`, excerpt(this.app, first, chapters[0].name));
-			await saveStoryMeta(this.app, root, { tagline: String(m.tagline ?? ""), blurb: String(m.blurb ?? "") });
+			await saveStoryMeta(this.app, root, { tagline: str(m.tagline), blurb: str(m.blurb) });
 			await this.app.workspace.getLeaf(false).openFile(note);
 			new Notice("Marketing pack ready: read and edit it before using it. The blurb is now on the back of the paperback cover too (save the covers again).", 10000);
 			return null;
@@ -328,13 +330,13 @@ export default class StoryCompanion extends Plugin {
 		const a = this.activeCm();
 		const file = a?.mv.file ?? null;
 		const text = a?.view.state.doc.toString() ?? "";
-		new BrainstormModal(this.app, (request) => this.run("Ideas", async () => {
+		new BrainstormModal(this.app, (request) => void this.run("Ideas", async () => {
 			const root = file ? storyRoot(this.app, file) : null;
 			const ctx = root ? contextBlock(await storyContext(this.app, root, file, text)) : "";
 			const current = file ? `CURRENT NOTE "${file.basename}" (most recent part):\n${proseOnly(text).slice(-12000)}` : "";
-			const res = await this.ai.json<any>(P.brainstormPrompt(this.settings.feedbackLanguage),
-				`${ctx}\n\n${current}\n\nTHE AUTHOR ASKS: ${request}`, { maxTokens: 3000, temperature: 0.9 });
-			return { kind: "ideas", file, request, ideas: (res.ideas ?? []).map((i: any) => ({ title: String(i.title ?? ""), idea: String(i.idea ?? ""), why: String(i.why ?? "") })) };
+			const res = obj(await this.ai.json(P.brainstormPrompt(this.settings.feedbackLanguage),
+				`${ctx}\n\n${current}\n\nTHE AUTHOR ASKS: ${request}`, { maxTokens: 3000, temperature: 0.9 }));
+			return { kind: "ideas", file, request, ideas: objs(res.ideas).map((i) => ({ title: str(i.title), idea: str(i.idea), why: str(i.why) })) };
 		})).open();
 	}
 
@@ -342,25 +344,25 @@ export default class StoryCompanion extends Plugin {
 		if (!this.ai.ready) { new Notice("Add your DeepSeek API key in Settings → Story Companion first."); return; }
 		const active = this.app.workspace.getActiveFile();
 		const def = active?.parent && !active.parent.isRoot() ? active.parent.path : "";
-		new NewStoryModal(this.app, def, async (v) => {
+		new NewStoryModal(this.app, def, (v) => void (async () => {
 			const notice = new Notice("Planning your story… this can take a minute.", 0);
 			try {
-				const plan = await this.ai.json<any>(P.planStoryPrompt(this.settings.feedbackLanguage),
+				const plan = obj(await this.ai.json(P.planStoryPrompt(this.settings.feedbackLanguage),
 					[`THE AUTHOR'S STORY:\n${v.idea.trim()}`,
 						v.title.trim() && `TITLE: ${v.title.trim()}`,
 						v.chapters.trim() && `NUMBER OF CHAPTERS: ${v.chapters.trim()}`,
 						v.notes.trim() && `OTHER NOTES FROM THE AUTHOR: ${v.notes.trim()}`].filter(Boolean).join("\n\n"),
-					{ maxTokens: 16000, temperature: 0.7 });
+					{ maxTokens: 16000, temperature: 0.7 }));
 				if (v.title.trim()) plan.title = v.title.trim();
-				if (!Array.isArray(plan.chapters) || !plan.chapters.length) throw new Error("The plan came back without chapters. Please try again.");
+				if (!arr(plan.chapters).length) throw new Error("The plan came back without chapters. Please try again.");
 				const story = await writeStory(this.app, v.folder, plan, v.idea);
 				notice.hide();
 				await this.app.workspace.getLeaf(false).openFile(story);
-				new Notice(`"${plan.title}" is ready: ${plan.chapters.length} chapters and a story bible. Change anything you like.`, 8000);
+				new Notice(`"${str(plan.title)}" is ready: ${arr(plan.chapters).length} chapters and a story bible. Change anything you like.`, 8000);
 			} catch (e) {
 				notice.hide();
 				new Notice(`Couldn't plan the story: ${(e as Error).message}`, 10000);
 			}
-		}).open();
+		})()).open();
 	}
 }

@@ -3,7 +3,7 @@ import { Book, BookMeta, parseChapter, wordCount } from "./book";
 import { TRIMS, buildDocx, buildEpub, buildPdf } from "./export";
 import { CoverOptions, PALETTES, TEMPLATES, drawFront, drawWrap, wrapSize } from "./cover";
 import { chapterFiles } from "./story";
-import { safeFileName } from "./text";
+import { obj, safeFileName, str, strs } from "./text";
 
 export const PUBLISH = "Publish";
 
@@ -14,15 +14,15 @@ export function storyNote(app: App, root: TFolder): TFile | null {
 	return f instanceof TFile ? f : null;
 }
 
-export function storyMeta(app: App, root: TFolder): Record<string, any> {
+export function storyMeta(app: App, root: TFolder): Record<string, unknown> {
 	const f = storyNote(app, root);
-	return (f && app.metadataCache.getFileCache(f)?.frontmatter) ?? {};
+	return obj(f ? app.metadataCache.getFileCache(f)?.frontmatter : null);
 }
 
 export async function saveStoryMeta(app: App, root: TFolder, values: Record<string, unknown>) {
 	let f = storyNote(app, root);
 	if (!f) f = await app.vault.create(normalizePath(`${root.path}/Story.md`), `# ${root.name}\n`);
-	await app.fileManager.processFrontMatter(f, (fm) => { for (const [k, v] of Object.entries(values)) fm[k] = v; });
+	await app.fileManager.processFrontMatter(f, (fm: Record<string, unknown>) => { for (const [k, v] of Object.entries(values)) fm[k] = v; });
 }
 
 async function writeBinary(app: App, path: string, data: ArrayBuffer | Uint8Array) {
@@ -45,7 +45,10 @@ export async function writeText(app: App, path: string, text: string): Promise<T
 }
 
 function canvasPng(canvas: HTMLCanvasElement): Promise<ArrayBuffer> {
-	return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? b.arrayBuffer().then(resolve, reject) : reject(new Error("Couldn't create the image"))), "image/png"));
+	return new Promise((resolve, reject) => canvas.toBlob((b) => {
+		if (b) b.arrayBuffer().then(resolve, reject);
+		else reject(new Error("Couldn't create the image"));
+	}, "image/png"));
 }
 
 export async function loadImage(app: App, path: string): Promise<HTMLImageElement | null> {
@@ -72,15 +75,20 @@ export async function collectBook(app: App, root: TFolder, meta: BookMeta, onlyW
 
 // ---------- Export ----------
 
+interface ExportChoices {
+	title: string; subtitle: string; author: string; language: string; dedication: string; copyright: string;
+	trim: string; epub: boolean; pdf: boolean; docx: boolean; onlyWritten: boolean; recto: boolean;
+}
+
 export class ExportModal extends Modal {
 	constructor(app: App, private root: TFolder) { super(app); }
 
 	onOpen() {
 		const fm = storyMeta(this.app, this.root);
 		const v = {
-			title: String(fm.title ?? this.root.name), subtitle: String(fm.subtitle ?? ""), author: String(fm.author ?? ""),
-			language: String(fm.language ?? "en"), dedication: String(fm.dedication ?? ""), copyright: String(fm.copyright ?? ""),
-			trim: String(fm["print-trim"] ?? "6x9"), epub: true, pdf: true, docx: true, onlyWritten: false, recto: false,
+			title: str(fm.title, this.root.name), subtitle: str(fm.subtitle), author: str(fm.author),
+			language: str(fm.language, "en"), dedication: str(fm.dedication), copyright: str(fm.copyright),
+			trim: str(fm["print-trim"], "6x9"), epub: true, pdf: true, docx: true, onlyWritten: false, recto: false,
 		};
 		const { contentEl: el } = this;
 		this.setTitle("Export book");
@@ -105,14 +113,14 @@ export class ExportModal extends Modal {
 		new Setting(el).setName("DOCX (Word, editors, KDP)").addToggle((t) => t.setValue(v.docx).onChange((x) => (v.docx = x)));
 		new Setting(el).setName("Only chapters marked \"written\"").setDesc("\"Finish chapter\" marks a chapter as written. Off = every chapter that has text.")
 			.addToggle((t) => t.setValue(v.onlyWritten).onChange((x) => (v.onlyWritten = x)));
-		new Setting(el).addButton((b) => b.setButtonText("Export").setCta().onClick(async () => {
+		new Setting(el).addButton((b) => b.setButtonText("Export").setCta().onClick(() => void (async () => {
 			if (!v.author.trim()) { new Notice("Add the author name first."); return; }
 			b.setDisabled(true).setButtonText("Exporting…");
 			try { await this.run(v); this.close(); } catch (e) { new Notice(`Export failed: ${(e as Error).message}`, 10000); b.setDisabled(false).setButtonText("Export"); }
-		}));
+		})()));
 	}
 
-	private async run(v: any) {
+	private async run(v: ExportChoices) {
 		const app = this.app, root = this.root;
 		await saveStoryMeta(app, root, { title: v.title, subtitle: v.subtitle, author: v.author, language: v.language, dedication: v.dedication, copyright: v.copyright, "print-trim": v.trim });
 		const meta: BookMeta = { title: v.title.trim(), subtitle: v.subtitle.trim(), author: v.author.trim(), language: v.language, dedication: v.dedication.trim(), copyright: v.copyright.trim() };
@@ -150,16 +158,17 @@ export class CoverModal extends Modal {
 
 	async onOpen() {
 		const fm = storyMeta(this.app, this.root);
-		const saved = (fm.cover ?? {}) as Record<string, any>;
+		const saved = obj(fm.cover);
 		this.o = {
-			template: saved.template ?? "sea", palette: saved.palette ?? "night", seed: saved.seed ?? 7,
-			title: String(fm.title ?? this.root.name), subtitle: String(fm.subtitle ?? ""), author: String(fm.author ?? ""),
-			tagline: String(saved.tagline ?? fm.tagline ?? ""), imagePath: saved.image ?? "", image: null,
+			template: str(saved.template, "sea"), palette: str(saved.palette, "night"), seed: Number(saved.seed) || 7,
+			title: str(fm.title, this.root.name), subtitle: str(fm.subtitle), author: str(fm.author),
+			tagline: str(saved.tagline, str(fm.tagline)), imagePath: str(saved.image), image: null,
 		};
 		if (this.o.imagePath) this.o.image = await loadImage(this.app, this.o.imagePath);
 		const { contentEl: el } = this;
 		this.setTitle("Design a cover");
 		el.addClass("sc-modal"); el.addClass("sc-cover-modal");
+		this.modalEl.addClass("sc-cover-dialog");
 		const wrap = el.createDiv({ cls: "sc-cover-wrap" });
 		this.preview = wrap.createEl("canvas", { cls: "sc-cover-preview" });
 		this.preview.width = 400; this.preview.height = 640;
@@ -173,7 +182,7 @@ export class CoverModal extends Modal {
 			.addDropdown((d) => {
 				d.addOption("", "(none)");
 				for (const f of images.slice(0, 300)) d.addOption(f.path, f.path);
-				d.setValue(this.o.imagePath).onChange(async (x) => { this.o.imagePath = x; this.o.image = x ? await loadImage(this.app, x) : null; redraw(); });
+				d.setValue(this.o.imagePath).onChange((x) => void (async () => { this.o.imagePath = x; this.o.image = x ? await loadImage(this.app, x) : null; redraw(); })());
 			});
 		new Setting(form).setName("Title").addText((t) => t.setValue(this.o.title).onChange((x) => { this.o.title = x; redraw(); }));
 		new Setting(form).setName("Subtitle").addText((t) => t.setValue(this.o.subtitle).onChange((x) => { this.o.subtitle = x; redraw(); }));
@@ -181,10 +190,10 @@ export class CoverModal extends Modal {
 		new Setting(form).setName("Tagline").setDesc("Optional line near the bottom").addText((t) => t.setValue(this.o.tagline).onChange((x) => { this.o.tagline = x; redraw(); }));
 		new Setting(form)
 			.addButton((b) => b.setButtonText("Shuffle").setTooltip("A different variation of the same style").onClick(() => { this.o.seed = Math.floor(Math.random() * 1e6) + 1; redraw(); }))
-			.addButton((b) => b.setButtonText("Save covers").setCta().onClick(async () => {
+			.addButton((b) => b.setButtonText("Save covers").setCta().onClick(() => void (async () => {
 				b.setDisabled(true).setButtonText("Saving…");
 				try { await this.save(); this.close(); } catch (e) { new Notice(`Couldn't save: ${(e as Error).message}`, 10000); b.setDisabled(false).setButtonText("Save covers"); }
-			}));
+			})()));
 		this.draw();
 	}
 
@@ -203,7 +212,7 @@ export class CoverModal extends Modal {
 		});
 		const dir = `${root.path}/${PUBLISH}`;
 		const render = async (w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => void) => {
-			const c = document.createElement("canvas"); c.width = w; c.height = h;
+			const c = createEl("canvas"); c.width = w; c.height = h;
 			draw(c.getContext("2d")!);
 			return canvasPng(c);
 		};
@@ -211,10 +220,10 @@ export class CoverModal extends Modal {
 		await writeBinary(app, `${dir}/cover-itch-630x500.png`, await render(1260, 1000, (ctx) => drawFront(ctx, 1260, 1000, o)));
 		const made = ["e-book (1600 x 2560)", "itch.io (630 x 500, saved at 2x)"];
 		const pages = Number(fm["print-pages"]);
-		const trim = TRIMS[String(fm["print-trim"] ?? "6x9")] ?? TRIMS["6x9"];
+		const trim = TRIMS[str(fm["print-trim"], "6x9")] ?? TRIMS["6x9"];
 		if (pages > 0) {
 			const z = wrapSize(trim.w, trim.h, pages);
-			const blurb = String(fm.blurb ?? "");
+			const blurb = str(fm.blurb);
 			await writeBinary(app, `${dir}/cover-paperback-wrap.png`, await render(z.w, z.h, (ctx) => drawWrap(ctx, trim.w, trim.h, pages, { ...o, blurb })));
 			made.push(`paperback wrap (${z.wIn.toFixed(3)} x ${z.hIn.toFixed(3)} in, spine ${z.spine.toFixed(3)} in)`);
 		}
@@ -242,25 +251,26 @@ export function excerpt(app: App, chapterText: string, fileName: string, words =
 	return `# ${c.title}\n\n${out.join("\n\n")}${n >= words ? "\n\n*(continued in the book)*" : ""}\n`;
 }
 
-export function marketingNote(meta: Record<string, any>, m: any, paletteKey: string): string {
+export function marketingNote(meta: Record<string, unknown>, m: Record<string, unknown>, paletteKey: string): string {
 	const p = PALETTES[paletteKey] ?? PALETTES.night;
-	const list = (a: unknown) => (Array.isArray(a) ? a.map((x) => `- ${x}`).join("\n") : "");
-	const title = String(meta.title ?? "Your book");
+	const list = (a: unknown) => strs(a).map((x) => `- ${x}`).join("\n");
+	const title = str(meta.title, "Your book");
+	const reddit = obj(m.reddit);
 	return `# Marketing pack: ${title}
 
 > [!info] Written by AI from your story notes: read and edit everything before you use it. It never invents reviews or awards, and the public copy avoids spoilers.
 
 ## Tagline
-${m.tagline ?? ""}
+${str(m.tagline)}
 
 ## Blurb (back cover / store description)
-${m.blurb ?? ""}
+${str(m.blurb)}
 
 ## Short description (itch.io, max ~110 characters)
-${m.shortDescription ?? ""}
+${str(m.shortDescription)}
 
 ## Store page
-${m.storePage ?? ""}
+${str(m.storePage)}
 
 ## Keywords (Amazon KDP allows 7)
 ${list(m.keywords)}
@@ -269,23 +279,23 @@ ${list(m.keywords)}
 ${list(m.categories)}
 
 ## Tags (itch.io allows 10)
-${Array.isArray(m.tags) ? m.tags.join(", ") : ""}
+${strs(m.tags).join(", ")}
 
 ## Who it's for
-${m.audience ?? ""}
+${str(m.audience)}
 
 ## Launch post / devlog
-${m.announcement ?? ""}
+${str(m.announcement)}
 
 ## Reddit post
-**Title:** ${m.reddit?.title ?? ""}
+**Title:** ${str(reddit.title)}
 
-${m.reddit?.body ?? ""}
+${str(reddit.body)}
 
 > [!warning] Check each community's self-promotion rules before posting, and space posts out over a week or two.
 
 ## Social posts
-${Array.isArray(m.social) ? m.social.map((s: string, i: number) => `${i + 1}. ${s}`).join("\n\n") : ""}
+${strs(m.social).map((s, i) => `${i + 1}. ${s}`).join("\n\n")}
 
 ## Tips for this launch
 ${list(m.notes)}

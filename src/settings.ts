@@ -36,15 +36,15 @@ export class SettingsTab extends PluginSettingTab {
 	display(): void {
 		const { containerEl: el } = this;
 		const s = this.plugin.settings;
-		const save = () => this.plugin.saveSettings();
+		const save = () => { void this.plugin.saveSettings(); };
 		el.empty();
 
 		new Setting(el).setName("Tutorial").setDesc("How to use every feature, step by step.")
-			.addButton((b) => b.setButtonText("Open the tutorial").onClick(() => this.plugin.openTutorial()));
+			.addButton((b) => b.setButtonText("Open the tutorial").onClick(() => { void this.plugin.openTutorial(); }));
 
 		new Setting(el).setName("AI connection").setHeading();
 		new Setting(el).setName("DeepSeek API key")
-			.setDesc("Get one at platform.deepseek.com. It's stored in this vault's plugin data, so don't share the vault's .obsidian folder.")
+			.setDesc(`Get one at platform.deepseek.com. It's stored in this vault's plugin data, so don't share the vault's ${this.app.vault.configDir} folder.`)
 			.addText((t) => { t.inputEl.type = "password"; t.setPlaceholder("sk-...").setValue(s.apiKey).onChange((v) => { s.apiKey = v.trim(); save(); }); });
 		new Setting(el).setName("Model").setDesc("The DeepSeek model to use.")
 			.addText((t) => t.setValue(s.model).onChange((v) => { s.model = v.trim() || DEFAULT_SETTINGS.model; save(); }));
@@ -59,7 +59,7 @@ export class SettingsTab extends PluginSettingTab {
 			.setDesc("When you pause, the paragraph you just wrote is checked, and problems are underlined. Tap an underline to see the suggestion.")
 			.addToggle((t) => t.setValue(s.liveCheck).onChange((v) => { s.liveCheck = v; save(); }));
 		new Setting(el).setName("Pause before checking").setDesc("Seconds of no typing before the paragraph is checked.")
-			.addSlider((sl) => sl.setLimits(1, 8, 0.5).setValue(s.liveDelayMs / 1000).setDynamicTooltip()
+			.addSlider((sl) => sl.setLimits(1, 8, 0.5).setValue(s.liveDelayMs / 1000)
 				.onChange((v) => { s.liveDelayMs = v * 1000; save(); }));
 		new Setting(el).setName("Style suggestions per paragraph")
 			.setDesc("How many \"this could be written better\" suggestions to show per paragraph. 0 = only grammar, spelling and punctuation.")

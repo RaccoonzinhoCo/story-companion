@@ -1,5 +1,5 @@
 import { Annotation, EditorState, StateEffect, StateField, Extension } from "@codemirror/state";
-import { Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate, showTooltip, Tooltip } from "@codemirror/view";
+import { Decoration, EditorView, ViewPlugin, ViewUpdate, showTooltip, Tooltip } from "@codemirror/view";
 import { editorInfoField, TFile } from "obsidian";
 import { Block, PlacedIssue, hash, proseBlocks } from "./text";
 
@@ -98,8 +98,7 @@ export function applyIssue(view: EditorView, id: string): void {
 let hostRef: LiveHost | null = null;
 
 function card(view: EditorView, issue: LiveIssue): HTMLElement {
-	const dom = document.createElement("div");
-	dom.className = "sc-card";
+	const dom = createDiv({ cls: "sc-card" });
 	dom.createDiv({ cls: `sc-card-type sc-${issue.type}`, text: TYPE_LABEL[issue.type] ?? issue.type });
 	const change = dom.createDiv({ cls: "sc-card-change" });
 	change.createSpan({ cls: "sc-old", text: issue.quote });
@@ -149,13 +148,13 @@ class Checker {
 
 	schedule() {
 		if (this.timer !== null) window.clearTimeout(this.timer);
-		this.timer = window.setTimeout(() => { this.timer = null; this.run(); }, this.host.delayMs());
+		this.timer = window.setTimeout(() => { this.timer = null; void this.run(); }, this.host.delayMs());
 	}
 
 	/** Mark every paragraph for checking (the "check whole note" command). */
 	checkAll() {
 		this.dirty = [{ from: 0, to: this.view.state.doc.length }];
-		this.run();
+		void this.run();
 	}
 
 	private applyCached() {
@@ -220,7 +219,7 @@ export function liveExtension(host: LiveHost): Extension {
 		checkerPlugin,
 		EditorView.domEventHandlers({
 			click(e, view) {
-				const t = (e.target as HTMLElement).closest?.("[data-sc-id]") as HTMLElement | null;
+				const t = (e.target as HTMLElement).closest?.<HTMLElement>("[data-sc-id]");
 				const id = t?.getAttribute("data-sc-id") ?? null;
 				const cur = view.state.field(issueField).active;
 				if (id !== cur) view.dispatch({ effects: setActive.of(id) });

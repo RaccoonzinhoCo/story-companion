@@ -87,3 +87,12 @@ test("dropConflicting removes facts that repeat a conflict, keeps the rest", () 
   ];
   assert.deepEqual(dropConflicting(facts, conflicts).map((f) => f.fact.slice(0, 12)), ["Ines meets L", "Lena's room ", "Lena arrives"]);
 });
+
+test("reply readers never throw on odd JSON", async () => {
+  const { obj, arr, str, strs, objs } = await import("../src/text.ts");
+  assert.deepEqual(obj(null), {}); assert.deepEqual(obj([1]), {}); assert.deepEqual(obj({ a: 1 }), { a: 1 });
+  assert.deepEqual(arr("x"), []); assert.deepEqual(arr([1, 2]), [1, 2]);
+  assert.equal(str(undefined), ""); assert.equal(str(3), "3"); assert.equal(str({}), ""); assert.equal(str(null, "d"), "d");
+  assert.deepEqual(strs(["a", 2, { x: 1 }]), ["a", "2", ""]);
+  assert.deepEqual(objs([{ a: 1 }, "b", null, [1]]), [{ a: 1 }]);
+});

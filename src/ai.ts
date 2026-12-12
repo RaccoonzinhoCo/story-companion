@@ -1,5 +1,5 @@
 import { requestUrl } from "obsidian";
-import { parseJsonLoose } from "./text";
+import { arr, obj, parseJsonLoose, str } from "./text";
 
 export interface AiSettings {
 	apiKey: string;
@@ -20,7 +20,7 @@ export class AiClient {
 	get ready(): boolean { return !!this.settings().apiKey.trim(); }
 
 	/** Ask for a JSON reply. A reply that can't be read (it happens now and then) is retried up to twice. */
-	async json<T = any>(system: string, user: string, opts: { maxTokens?: number; temperature?: number } = {}): Promise<T> {
+	async json<T = unknown>(system: string, user: string, opts: { maxTokens?: number; temperature?: number } = {}): Promise<T> {
 		for (let attempt = 1; ; attempt++) {
 			try {
 				return await this.once<T>(system, user, opts);
@@ -52,7 +52,7 @@ export class AiClient {
 				headers: { Authorization: `Bearer ${s.apiKey.trim()}` },
 				body: JSON.stringify(body),
 			});
-		} catch (e) {
+		} catch {
 			throw new Error("Couldn't reach DeepSeek. Check your internet connection.");
 		}
 		if (res.status !== 200) {
@@ -62,15 +62,16 @@ export class AiClient {
 				429: "Too many requests right now. Wait a moment and try again.",
 			};
 			let detail = "";
-			try { detail = res.json?.error?.message ?? ""; } catch { /* not JSON */ }
+			try { detail = str(obj(obj(res.json as unknown).error).message); } catch { /* not JSON */ }
 			throw new Error(msg[res.status] ?? `DeepSeek returned an error (${res.status}). ${detail}`.trim());
 		}
-		const data = res.json;
-		const u = data?.usage;
-		if (u) this.onUsage({ requests: 1, promptTokens: u.prompt_tokens ?? 0, completionTokens: u.completion_tokens ?? 0 });
-		const content: string = data?.choices?.[0]?.message?.content ?? "";
+		const data = obj(res.json as unknown);
+		const u = obj(data.usage);
+		if (data.usage) this.onUsage({ requests: 1, promptTokens: Number(u.prompt_tokens) || 0, completionTokens: Number(u.completion_tokens) || 0 });
+		const choice = obj(arr(data.choices)[0]);
+		const content = str(obj(choice.message).content);
 		this.lastReply = content;
-		if (data?.choices?.[0]?.finish_reason === "length")
+		if (choice.finish_reason === "length")
 			throw new Error("The reply was too long and got cut off. Try a shorter passage or chapter.");
 		try {
 			return parseJsonLoose(content) as T;

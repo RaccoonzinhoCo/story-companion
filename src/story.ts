@@ -1,5 +1,5 @@
 import { App, TFile, TFolder, normalizePath } from "obsidian";
-import { cut, planCallout, proseOnly, safeFileName } from "./text";
+import { arr, cut, obj, objs, planCallout, proseOnly, safeFileName, str as text } from "./text";
 
 // A story is a folder that contains a "Story Bible" folder:
 //   <Story>/Story.md                     overview, questions, ideas
@@ -68,8 +68,8 @@ export async function storyContext(app: App, root: TFolder, chapter: TFile | nul
 	const earlier: string[] = [];
 	for (const f of chapterFiles(app, root)) {
 		if (chapter && f.path === chapter.path) break;
-		const sum = app.metadataCache.getFileCache(f)?.frontmatter?.summary;
-		earlier.push(`${f.basename}: ${sum ? String(sum) : "(no summary yet: run \"Finish chapter\" on it)"}`);
+		const sum = text(obj(app.metadataCache.getFileCache(f)?.frontmatter).summary);
+		earlier.push(`${f.basename}: ${sum || "(no summary yet: run \"Finish chapter\" on it)"}`);
 	}
 	return {
 		overview: cut(overview, 8000),
@@ -105,21 +105,13 @@ async function createUnique(app: App, folder: string, name: string, content: str
 	return app.vault.create(path, content);
 }
 
-const list = (a: unknown): string[] => Array.isArray(a) ? a.map((x) => String(x)).filter(Boolean) : [];
-const str = (x: unknown): string => (x == null ? "" : String(x)).trim();
+const list = (a: unknown): string[] => arr(a).map((x) => text(x)).filter(Boolean);
+const str = (x: unknown): string => text(x).trim();
 const yamlStr = (s: string) => JSON.stringify(s);
 
-export interface StoryPlan {
-	title?: string; logline?: string; genre?: string; audience?: string; tone?: string; pov?: string;
-	themes?: string[]; premise?: string;
-	characters?: Record<string, any>[]; places?: Record<string, any>[]; world?: string[];
-	timeline?: { when?: string; event?: string }[];
-	chapters?: { number?: number; title?: string; summary?: string; events?: string[]; pov?: string; purpose?: string }[];
-	questions?: string[]; ideas?: string[] | { title?: string; idea?: string }[];
-}
-
-/** Write a planned story into a new folder. Returns the Story.md note. Never overwrites existing notes. */
-export async function writeStory(app: App, parent: string, plan: StoryPlan, authorIdea: string): Promise<TFile> {
+/** Write a planned story (the AI's plan JSON: title, logline, characters, places, chapters...) into a new folder.
+ *  Returns the Story.md note. Never overwrites existing notes. */
+export async function writeStory(app: App, parent: string, plan: Record<string, unknown>, authorIdea: string): Promise<TFile> {
 	const title = str(plan.title) || "Untitled story";
 	let rootPath = normalizePath(`${parent ? parent + "/" : ""}${safeFileName(title)}`);
 	let n = 1;
@@ -127,12 +119,14 @@ export async function writeStory(app: App, parent: string, plan: StoryPlan, auth
 	await ensureFolder(app, rootPath);
 	for (const d of [BIBLE, `${BIBLE}/Characters`, `${BIBLE}/Places`, CHAPTERS]) await ensureFolder(app, `${rootPath}/${d}`);
 
-	const chapters = (plan.chapters ?? []).map((c, i) => ({ ...c, number: Number(c.number) || i + 1 }));
+	const chapters = objs(plan.chapters).map((c, i) => ({
+		title: str(c.title), summary: str(c.summary), events: list(c.events), pov: str(c.pov), purpose: str(c.purpose), number: Number(c.number) || i + 1,
+	}));
 	const pad = String(chapters.length).length < 2 ? 2 : String(chapters.length).length;
 	const chapterName = (c: { number: number; title?: string }) => `${String(c.number).padStart(pad, "0")} ${safeFileName(str(c.title) || `Chapter ${c.number}`)}`;
 
 	// characters
-	for (const c of plan.characters ?? []) {
+	for (const c of objs(plan.characters)) {
 		const name = str(c.name);
 		if (!name) continue;
 		const rel = list(c.relationships);
@@ -149,13 +143,13 @@ export async function writeStory(app: App, parent: string, plan: StoryPlan, auth
 			"", "## From the chapters", "",
 		].filter((l) => l !== undefined && l !== false && l !== null).join("\n"));
 	}
-	for (const p of plan.places ?? []) {
+	for (const p of objs(plan.places)) {
 		const name = str(p.name);
 		if (!name) continue;
 		await createUnique(app, `${rootPath}/${BIBLE}/Places`, name, `# ${name}\n\n${str(p.description)}\n\n## From the chapters\n`);
 	}
 	await createUnique(app, `${rootPath}/${BIBLE}`, "World", `# World and setting\n\n${list(plan.world).map((w) => `- ${w}`).join("\n")}\n\n## From the chapters\n`);
-	await createUnique(app, `${rootPath}/${BIBLE}`, "Timeline", `# Timeline\n\n${(plan.timeline ?? []).map((t) => `- **${str(t.when)}**: ${str(t.event)}`).join("\n")}\n\n## From the chapters\n`);
+	await createUnique(app, `${rootPath}/${BIBLE}`, "Timeline", `# Timeline\n\n${objs(plan.timeline).map((t) => `- **${str(t.when)}**: ${str(t.event)}`).join("\n")}\n\n## From the chapters\n`);
 	await createUnique(app, `${rootPath}/${BIBLE}`, "Outline", `# Outline\n\n${chapters.map((c) =>
 		`## [[${chapterName(c)}|Chapter ${c.number}: ${str(c.title)}]]\n${str(c.summary)}\n${list(c.events).map((e) => `- ${e}`).join("\n")}`).join("\n\n")}\n`);
 
@@ -171,7 +165,7 @@ export async function writeStory(app: App, parent: string, plan: StoryPlan, auth
 			`---\nchapter: ${c.number}\nstatus: planned\n---\n# ${str(c.title) || `Chapter ${c.number}`}\n\n${callout}\n\n`);
 	}
 
-	const ideas = (plan.ideas ?? []).map((i: any) => typeof i === "string" ? i : `**${str(i.title)}**: ${str(i.idea)}`);
+	const ideas = arr(plan.ideas).map((i) => typeof i === "string" ? i : `**${str(obj(i).title)}**: ${str(obj(i).idea)}`);
 	return createUnique(app, rootPath, "Story", [
 		"---", `title: ${yamlStr(title)}`, `genre: ${yamlStr(str(plan.genre))}`, `audience: ${yamlStr(str(plan.audience))}`, "---",
 		`# ${title}`, "",

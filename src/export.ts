@@ -293,8 +293,8 @@ export async function buildPdf(book: Book, trim: TrimSize = TRIMS["6x9"], opts: 
 	// front matter
 	const m = book.meta;
 	newPage(false);
-	let ty2 = wrapCentered(typographic(m.title), F.r, size * 2.4, H * 0.68, size * 2.9);
-	if (m.subtitle) ty2 = wrapCentered(typographic(m.subtitle), F.i, size * 1.3, ty2 - size, size * 1.7);
+	const ty2 = wrapCentered(typographic(m.title), F.r, size * 2.4, H * 0.68, size * 2.9);
+	if (m.subtitle) wrapCentered(typographic(m.subtitle), F.i, size * 1.3, ty2 - size, size * 1.7);
 	centered(m.author, F.r, size * 1.3, H * 0.3);
 	newPage(false);
 	let cy = trim.bottom * PT + size * 8;

@@ -190,9 +190,9 @@ export function drawFront(ctx: CanvasRenderingContext2D, w: number, h: number, o
 	const titleTop = landscape ? y + h * 0.12 : o.template === "minimal" ? y + h * 0.16 : y + h * 0.1;
 	const t = fitText(ctx, o.title.toUpperCase(), (px) => `600 ${px}px ${SERIF}`, Math.round(S * (landscape ? 0.13 : 0.12)), w - 2 * (landscape ? w * 0.16 : pad), landscape ? 2 : 3);
 	ctx.font = `600 ${t.px}px ${SERIF}`;
-	(ctx as any).letterSpacing = `${Math.round(t.px * 0.06)}px`;
+	ctx.letterSpacing = `${Math.round(t.px * 0.06)}px`;
 	let yy = drawLines(ctx, t.lines, x + w / 2, titleTop + t.px, t.px * 1.12);
-	(ctx as any).letterSpacing = "0px";
+	ctx.letterSpacing = "0px";
 	if (o.subtitle) {
 		const st = fitText(ctx, o.subtitle, (px) => `italic ${px}px ${SERIF}`, Math.round(S * 0.045), w - 2 * pad, 2);
 		ctx.font = `italic ${st.px}px ${SERIF}`;
@@ -224,9 +224,9 @@ export function drawFront(ctx: CanvasRenderingContext2D, w: number, h: number, o
 	}
 	const au = fitText(ctx, o.author.toUpperCase(), (px) => `${px}px ${SANS}`, Math.round(S * 0.04), w - 2 * pad, 1);
 	ctx.font = `${au.px}px ${SANS}`;
-	(ctx as any).letterSpacing = `${Math.round(au.px * 0.25)}px`;
+	ctx.letterSpacing = `${Math.round(au.px * 0.25)}px`;
 	ctx.fillText(au.lines[0], x + w / 2, o.template === "minimal" ? y + h - S * 0.12 : y + h - h * 0.05);
-	(ctx as any).letterSpacing = "0px";
+	ctx.letterSpacing = "0px";
 	ctx.shadowBlur = 0;
 }
 

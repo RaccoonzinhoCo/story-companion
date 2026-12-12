@@ -37,7 +37,7 @@ export class CompanionPanel extends ItemView {
 			const b = actions.createEl("button", { cls: "sc-action", attr: { "aria-label": label } });
 			setIcon(b.createSpan(), icon);
 			b.createSpan({ text: label });
-			b.addEventListener("click", () => (this.app as any).commands.executeCommandById(`story-companion:${cmd}`));
+			b.addEventListener("click", () => { (this.app as unknown as { commands: { executeCommandById(id: string): boolean } }).commands.executeCommandById(`story-companion:${cmd}`); });
 		};
 		act("wand-2", "Improve passage", "improve-passage");
 		act("book-open-check", "Review chapter", "review-chapter");
@@ -55,13 +55,13 @@ export class CompanionPanel extends ItemView {
 		this.renderLive();
 	}
 
-	show(result: PanelResult) { this.result = result; this.renderResult(); }
+	show(result: PanelResult | null) { this.result = result; this.renderResult(); }
 
 	// ---------- live suggestions of the active note ----------
 
 	private activeEditor(): { view: EditorView; file: TFile } | null {
 		const mv = this.plugin.lastMarkdownView();
-		const cm = (mv?.editor as any)?.cm as EditorView | undefined;
+		const cm = mv ? editorView(mv) : undefined;
 		return cm && mv?.file ? { view: cm, file: mv.file } : null;
 	}
 
@@ -109,7 +109,7 @@ export class CompanionPanel extends ItemView {
 			h.setText(t);
 			const x = h.createEl("button", { cls: "sc-close clickable-icon", attr: { "aria-label": "Close" } });
 			setIcon(x, "x");
-			x.addEventListener("click", () => this.show(null as any));
+			x.addEventListener("click", () => this.show(null));
 		};
 		switch (r.kind) {
 			case "loading":
@@ -132,7 +132,7 @@ export class CompanionPanel extends ItemView {
 					this.button(row, "Use this", true, async () => {
 						if (await this.replace(r.file, r.original, o.text, r.from)) this.show({ ...r, options: [] , feedback: "Applied. Undo with Ctrl/Cmd+Z if you change your mind." });
 					});
-					this.button(row, "Copy", false, () => { navigator.clipboard.writeText(o.text); new Notice("Copied"); });
+					this.button(row, "Copy", false, async () => { await navigator.clipboard.writeText(o.text); new Notice("Copied"); });
 				}
 				break;
 			}
@@ -174,10 +174,10 @@ export class CompanionPanel extends ItemView {
 				if (r.facts.length) {
 					const sub = box.createDiv({ cls: "sc-sub", text: "New facts for the story bible" });
 					const all = sub.createEl("button", { text: "Add all", cls: "sc-inline" });
-					all.addEventListener("click", async () => {
+					all.addEventListener("click", () => void (async () => {
 						for (const f of r.facts) if (!f.added) f.added = await this.plugin.addFact(r.file, f);
 						this.renderResult();
-					});
+					})());
 				} else box.createDiv({ cls: "sc-muted", text: "No new facts to add to the bible." });
 				for (const f of r.facts) {
 					const item = box.createDiv({ cls: "sc-item" });
@@ -222,9 +222,11 @@ export class CompanionPanel extends ItemView {
 		this.button(row, "Show", false, () => this.reveal(file, quote));
 	}
 
-	private button(row: HTMLElement, text: string, cta: boolean, fn: () => void) {
+	private button(row: HTMLElement, text: string, cta: boolean, fn: () => void | Promise<void>) {
 		const b = row.createEl("button", { text, cls: cta ? "mod-cta" : "" });
-		b.addEventListener("click", fn);
+		b.addEventListener("click", () => {
+			Promise.resolve(fn()).catch((e: unknown) => new Notice(`Story Companion: ${(e as Error).message}`));
+		});
 	}
 
 	private async editorFor(file: TFile): Promise<EditorView | null> {
@@ -232,7 +234,7 @@ export class CompanionPanel extends ItemView {
 		if (!leaf) { leaf = this.app.workspace.getLeaf(false); await leaf.openFile(file); }
 		const mv = leaf.view as MarkdownView;
 		if (mv.getMode() !== "source") await leaf.setViewState({ ...leaf.getViewState(), state: { ...leaf.getViewState().state, mode: "source" } });
-		return ((leaf.view as MarkdownView).editor as any)?.cm ?? null;
+		return editorView(leaf.view as MarkdownView) ?? null;
 	}
 
 	private async reveal(file: TFile, quote: string) {
@@ -253,4 +255,9 @@ export class CompanionPanel extends ItemView {
 		cm.dispatch({ changes: { from: r[0], to: r[1], insert: text }, selection: { anchor: r[0], head: r[0] + text.length }, scrollIntoView: true });
 		return true;
 	}
+}
+
+/** The CodeMirror view behind a Markdown editor (Obsidian doesn't type it publicly). */
+export function editorView(mv: MarkdownView): EditorView | undefined {
+	return (mv.editor as unknown as { cm?: EditorView }).cm;
 }

@@ -3,16 +3,45 @@
 export interface Block { from: number; to: number; text: string; }
 
 /** Parse a model reply as JSON, tolerating code fences and text around the object. */
-export function parseJsonLoose(reply: string): any {
+export function parseJsonLoose(reply: string): unknown {
 	let t = reply.trim();
 	const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/i);
 	if (fence) t = fence[1].trim();
-	try { return JSON.parse(t); } catch { /* fall through */ }
+	try { return JSON.parse(t) as unknown; } catch { /* fall through */ }
 	const s = t.indexOf("{"), e = t.lastIndexOf("}");
 	if (s >= 0 && e > s) {
-		try { return JSON.parse(t.slice(s, e + 1)); } catch { /* fall through */ }
+		try { return JSON.parse(t.slice(s, e + 1)) as unknown; } catch { /* fall through */ }
 	}
 	throw new Error("The AI's reply wasn't in the expected format. Please try again.");
+}
+
+// ---------- reading untyped JSON (AI replies, note properties) safely ----------
+
+/** A JSON object, or an empty one for anything else. */
+export function obj(v: unknown): Record<string, unknown> {
+	return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+/** A JSON array, or an empty one for anything else. */
+export function arr(v: unknown): unknown[] {
+	return Array.isArray(v) ? (v as unknown[]) : [];
+}
+
+/** Text from a string, number or boolean; `def` for anything else. */
+export function str(v: unknown, def = ""): string {
+	if (typeof v === "string") return v;
+	if (typeof v === "number" || typeof v === "boolean") return String(v);
+	return def;
+}
+
+/** A list of texts (non-text items become ""). */
+export function strs(v: unknown): string[] {
+	return arr(v).map((x) => str(x));
+}
+
+/** The objects of a JSON array. */
+export function objs(v: unknown): Record<string, unknown>[] {
+	return arr(v).filter((x) => x !== null && typeof x === "object" && !Array.isArray(x)).map(obj);
 }
 
 const CHAR_MAP: Record<string, string> = {

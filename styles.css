@@ -56,7 +56,7 @@
 .sc-warn { border-color: var(--color-orange); }
 
 /* Cover designer */
-.modal:has(.sc-cover-modal) { width: min(900px, 96vw); }
+.modal.sc-cover-dialog { width: min(900px, 96vw); }
 .sc-cover-wrap { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
 .sc-cover-preview { width: 240px; height: 384px; border-radius: 4px; box-shadow: var(--shadow-s); flex: none; }
 .sc-cover-form { flex: 1; min-width: 260px; }
