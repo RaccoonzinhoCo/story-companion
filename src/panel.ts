@@ -268,7 +268,7 @@ export class CompanionPanel extends ItemView {
 			item.createDiv({ cls: "sc-quote", text: i.quote });
 			if (i.manual) {
 				if (i.reason) item.createDiv({ text: i.reason });
-				item.createDiv({ cls: "sc-reason", text: "You decide which version is right: change the chapter or the bible." });
+				item.createDiv({ cls: "sc-reason", text: "You decide which version is right. Let the AI fix the chapter, or keep the chapter and update the bible." });
 			} else {
 				item.createDiv({ cls: "sc-sub-small", text: "Becomes" });
 				item.createDiv({ cls: "sc-rewrite", text: i.replacement || "(deleted)" });
@@ -278,6 +278,19 @@ export class CompanionPanel extends ItemView {
 			if (i.state) row.createSpan({ cls: "sc-muted", text: i.state === "applied" ? "Applied" : i.state === "overlap" ? "Not applied: it overlaps another change here. Review again to get it afresh" : "Couldn't find this passage anymore" });
 			else {
 				if (!i.manual) this.button(row, "Apply", true, () => applyMany([i]));
+				else {
+					const busy = (b: HTMLButtonElement, txt: string) => { b.disabled = true; b.setText(txt); };
+					const fixChapter = row.createEl("button", { text: "Fix the chapter", cls: "mod-cta" });
+					fixChapter.addEventListener("click", () => { busy(fixChapter, "Thinking…"); void this.plugin.fixInChapter(r.rootPath, i).then(() => this.renderResult(), (e: unknown) => { new Notice(`Story Companion: ${(e as Error).message}`); fixChapter.disabled = false; fixChapter.setText("Fix the chapter"); }); });
+					const fixBible = row.createEl("button", { text: "Update the bible" });
+					fixBible.addEventListener("click", () => { busy(fixBible, "Thinking…"); void this.plugin.fixInBible(r.rootPath, i).then((made) => {
+						if (!made.length) { new Notice("The bible already agrees, or the AI found nothing to change there."); fixBible.disabled = false; fixBible.setText("Update the bible"); return; }
+						r.items.splice(r.items.indexOf(i), 1);
+						r.items.push(...made);
+						new Notice(`${made.length} bible change${made.length === 1 ? "" : "s"} added at the end of the list.`);
+						this.renderResult();
+					}, (e: unknown) => { new Notice(`Story Companion: ${(e as Error).message}`); fixBible.disabled = false; fixBible.setText("Update the bible"); }); });
+				}
 				const f = this.app.vault.getAbstractFileByPath(i.path);
 				if (f instanceof TFile) this.button(row, "Show", false, () => this.reveal(f, i.quote));
 				this.button(row, "Skip", false, () => { this.plugin.logReviewed(i.path, i.quote); r.items.splice(r.items.indexOf(i), 1); this.renderResult(); });

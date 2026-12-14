@@ -159,10 +159,29 @@ Quotes must never overlap: pick one passage per spot (a sentence or a paragraph,
 For each issue:
 - "quote": copied EXACTLY from the chapter (one sentence or a short paragraph, under 400 characters; the shortest text that shows the problem).
 - "problem": in ${feedbackLang}, one or two sentences: what is wrong and, for "bible" and "plan", what it contradicts (e.g. "Story Bible: Mara has green eyes").
-- "suggestion": the replacement for exactly the quoted text, in the chapter's language and the author's voice, with the same meaning. Use "" if the author must decide which version is right (for example a contradiction that could be fixed either in the chapter or in the bible).
+- "suggestion": the replacement for exactly the quoted text, in the chapter's language and the author's voice, with the same meaning. Use "" ONLY if the author must decide which version is right (a contradiction that could be fixed either in the chapter or in the bible) and no single fix is obvious.
+- "delete": true when the best fix is simply to remove the quoted text (for example a sentence repeated twice in a row); then "suggestion" is "". An obvious slip, a repeated line or a plain typo always gets a "suggestion" or "delete": never leave those for the author to decide.
 Never invent problems: if the chapter is fine, return an empty list.
 
-Return JSON: {"issues":[{"type":"bible|plan|writing","quote":"...","problem":"...","suggestion":"..."}]}`;
+Return JSON: {"issues":[{"type":"bible|plan|writing","quote":"...","problem":"...","suggestion":"...","delete":false}]}`;
+}
+
+/** Fix one passage the review flagged so that it agrees with the bible and the other chapters. */
+export function fixPassagePrompt(feedbackLang: string): string {
+	return `${AUTHOR_RULES}
+
+A reviewer found a problem in a passage of the author's chapter. The author wants the CHAPTER changed (not the bible) so the problem is gone. Rewrite exactly the quoted passage so it agrees with the story bible and the earlier chapters, keeping the author's voice, tense, point of view and language, and as much of the original wording as possible. Don't add new plot. If the best fix is to remove the passage altogether, set "delete" to true.
+Add "note": one short sentence in ${feedbackLang} saying what you changed.
+
+Return JSON: {"replacement":"...","delete":false,"note":"..."}`;
+}
+
+/** The chapter is right: change the story bible (and plan) to match it. */
+export function fixBiblePrompt(feedbackLang: string): string {
+	return `You are updating an author's story bible because a chapter, written by the author, differs from it, and the AUTHOR DECIDED THE CHAPTER IS RIGHT. Edit the bible notes (and the chapter plans or story overview only if they say the same wrong thing) so they agree with the chapter. Change only what's needed; keep the notes' structure and Markdown.
+Each edit: "note" (the exact path of the note, as given), "quote" copied EXACTLY from that note, "replacement" (the complete new text for exactly that quote; to add a fact, quote a nearby line and repeat it plus the addition), "reason" (one short sentence in ${feedbackLang}). Quotes must not overlap. If nothing in the notes needs to change, return an empty list.
+
+Return JSON: {"edits":[{"note":"...","quote":"...","replacement":"...","reason":"..."}]}`;
 }
 
 /** The big-picture notes on the whole book, from the bible and the chapter summaries. */

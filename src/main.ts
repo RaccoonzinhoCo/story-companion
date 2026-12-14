@@ -410,11 +410,11 @@ export default class StoryCompanion extends Plugin {
 						const res = obj(await this.ai.json(P.bookChapterReviewPrompt(lang, log.length > 0), `${ctx}${handled}\n\nCHAPTER "${f.basename}":\n${cut(prose, 60000)}`,
 							{ maxTokens: 6000, temperature: 0.2, patient: true }));
 						for (const e of objs(res.issues)) {
-							const quote = str(e.quote), suggestion = str(e.suggestion);
+							const quote = str(e.quote), del = e.delete === true, suggestion = del ? "" : str(e.suggestion);
 							if (!quote.trim() || quote === suggestion || !findQuote(text, quote)) continue;
 							const q = quote.trim();
 							if (log.some((x) => x.includes(q) || (x.length >= 30 && q.includes(x)))) continue;     // already handled
-							found[i].push({ path: f.path, name: f.basename, quote, replacement: suggestion, reason: str(e.problem), kind: str(e.type, "writing"), manual: !suggestion.trim() });
+							found[i].push({ path: f.path, name: f.basename, quote, replacement: suggestion, reason: str(e.problem), kind: str(e.type, "writing"), manual: !del && !suggestion.trim() });
 						}
 					} catch (e) {
 						const msg = (e as Error).message;
@@ -443,6 +443,50 @@ export default class StoryCompanion extends Plugin {
 			notice.hide();
 			this.changing = false;
 		}
+	}
+
+	/** A passage the review left for the author to decide: have the AI rewrite the CHAPTER so it agrees with the bible. */
+	async fixInChapter(rootPath: string, item: ChangeItem): Promise<void> {
+		const root = this.app.vault.getAbstractFileByPath(rootPath);
+		const file = this.app.vault.getAbstractFileByPath(item.path);
+		if (!(root instanceof TFolder) || !(file instanceof TFile)) throw new Error("The chapter is gone.");
+		if (!this.ai.ready) throw new Error("Add your DeepSeek API key in Settings → Story Companion first.");
+		const text = await this.app.vault.read(file);
+		const ctx = contextBlock(await storyContext(this.app, root, file, text));
+		const res = obj(await this.ai.json(P.fixPassagePrompt(this.settings.feedbackLanguage),
+			`${ctx}\n\nPROBLEM FOUND: ${item.reason}\n\nCHAPTER "${file.basename}":\n${cut(proseOnly(text), 40000)}\n\nPASSAGE TO FIX (exactly this text):\n${item.quote}`,
+			{ maxTokens: 3000, temperature: 0.3, patient: true }));
+		const del = res.delete === true;
+		const rep = del ? "" : str(res.replacement);
+		if (!del && !rep.trim()) throw new Error("The AI came back without a fix. Please try again.");
+		item.replacement = rep;
+		item.manual = false;
+		if (str(res.note)) item.reason = `${item.reason}\n→ ${str(res.note)}`;
+	}
+
+	/** The chapter is right: propose edits to the story bible (one call over all its notes). Returns the new items. */
+	async fixInBible(rootPath: string, item: ChangeItem): Promise<ChangeItem[]> {
+		const root = this.app.vault.getAbstractFileByPath(rootPath);
+		if (!(root instanceof TFolder)) throw new Error("The story folder is gone.");
+		if (!this.ai.ready) throw new Error("Add your DeepSeek API key in Settings → Story Companion first.");
+		const files = await filesForScope(this.app, root, "bible", null);
+		const texts = new Map<string, string>();
+		let notes = "";
+		for (const f of files) { const t = await this.app.vault.read(f); texts.set(f.path, t); notes += `=== ${f.path} ===\n${t.trim()}\n\n`; }
+		const chapter = this.app.vault.getAbstractFileByPath(item.path);
+		const res = obj(await this.ai.json(P.fixBiblePrompt(this.settings.feedbackLanguage),
+			`THE CHAPTER PASSAGE THE AUTHOR WANTS TO KEEP (from "${item.name}"):\n${item.quote}\n\nWHAT THE REVIEW FOUND: ${item.reason}\n\nBIBLE NOTES:\n${cut(notes, 90000)}`,
+			{ maxTokens: 4000, temperature: 0.2, patient: true }));
+		void chapter;
+		const out: ChangeItem[] = [];
+		for (const e of objs(res.edits)) {
+			const path = str(e.note), quote = str(e.quote), replacement = str(e.replacement);
+			const text = texts.get(path);
+			if (text === undefined || !quote.trim() || quote === replacement || !findQuote(text, quote)) continue;
+			const f = files.find((x) => x.path === path);
+			out.push({ path, name: f?.basename ?? path, quote, replacement, reason: str(e.reason) });
+		}
+		return out;
 	}
 
 	async applyChangeItems(rootPath: string, items: ChangeItem[], st: string): Promise<{ done: number; missing: number; overlap: number }> {
