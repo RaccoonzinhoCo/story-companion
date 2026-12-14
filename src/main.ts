@@ -57,6 +57,8 @@ export default class StoryCompanion extends Plugin {
 		this.addCommand({ id: "design-cover", name: "Design a cover", callback: () => this.withStory((root) => new CoverModal(this.app, root).open()) });
 		this.addCommand({ id: "export-book", name: "Export book (EPUB, print PDF, DOCX)", callback: () => this.withStory((root) => new ExportModal(this.app, root).open()) });
 		this.addCommand({ id: "marketing-pack", name: "Create the marketing pack", callback: () => this.withStory((root) => this.marketing(root)) });
+		this.addCommand({ id: "write-chapter-ai", name: "Write this chapter with AI (empty chapters only)", callback: () => this.writeThisChapter() });
+		this.addCommand({ id: "write-all-ai", name: "Write all remaining empty chapters with AI", callback: () => this.withStory((root) => void this.writeRemaining(root)) });
 		this.addCommand({ id: "open-tutorial", name: "Open the tutorial", callback: () => this.openTutorial() });
 		this.addCommand({ id: "toggle-live", name: "Turn checking while I write on or off", callback: async () => {
 			this.settings.liveCheck = !this.settings.liveCheck;
@@ -272,6 +274,106 @@ export default class StoryCompanion extends Plugin {
 		});
 	}
 
+	// ---------- chapters written by the AI (only when asked, only into empty chapters) ----------
+
+	private writing = false;
+	private stopWriting = false;
+
+	private writeThisChapter() {
+		const c = this.currentChapter();
+		if (!c) return;
+		if (!c.root) { new Notice("This needs a story folder with a Story Bible. Plan a story first."); return; }
+		if (proseOnly(c.text).trim()) { new Notice("This chapter already has text. The AI only writes chapters that are still empty, so your own writing is never replaced."); return; }
+		if (this.writing) { new Notice("A chapter is already being written."); return; }
+		const file = c.file, root = c.root;
+		void this.run(`Writing ${file.basename}`, async () => {
+			this.writing = true;
+			try { await this.draftChapter(root, file); } finally { this.writing = false; }
+			new Notice(`${file.basename} is written. It's marked as an AI draft: read it and make it your own.`, 8000);
+			return null;
+		});
+	}
+
+	private async writeRemaining(root: TFolder) {
+		if (!this.ai.ready) { new Notice("Add your DeepSeek API key in Settings → Story Companion first."); return; }
+		if (this.writing) { new Notice("Chapters are already being written."); return; }
+		const todo: TFile[] = [];
+		for (const f of chapterFiles(this.app, root)) if (!proseOnly(await this.app.vault.read(f)).trim()) todo.push(f);
+		if (!todo.length) { new Notice("Every chapter already has text. Nothing to write."); return; }
+		this.writing = true;
+		this.stopWriting = false;
+		const notice = new Notice("", 0);
+		const show = (msg: string) => {
+			const frag = createFragment((d) => {
+				d.createDiv({ text: msg });
+				const b = d.createEl("button", { text: "Stop after this chapter", cls: "mod-warning" });
+				b.addEventListener("click", (ev) => { ev.stopPropagation(); this.stopWriting = true; b.setText("Stopping…"); b.disabled = true; });
+			});
+			notice.setMessage(frag);
+		};
+		let done = 0;
+		try {
+			for (const f of todo) {
+				if (this.stopWriting) break;
+				show(`Writing ${f.basename} (${done + 1} of ${todo.length})…`);
+				await this.draftChapter(root, f);
+				done++;
+			}
+			notice.hide();
+			new Notice(this.stopWriting
+				? `Stopped: ${done} of ${todo.length} chapters written.`
+				: `All ${done} chapters are written. They're marked as AI drafts: read them and make them your own.`, 10000);
+		} catch (e) {
+			notice.hide();
+			new Notice(`Stopped after ${done} chapter${done === 1 ? "" : "s"}: ${(e as Error).message}`, 12000);
+		} finally {
+			this.writing = false;
+		}
+	}
+
+	/** Draft one empty chapter from the plan, the bible, the earlier chapters and a sample of the author's own voice. */
+	private async draftChapter(root: TFolder, file: TFile) {
+		const text = await this.app.vault.read(file);
+		if (proseOnly(text).trim()) return;                    // written meanwhile: never overwrite
+		const ctx = await storyContext(this.app, root, file, text);
+		const chapters = chapterFiles(this.app, root);
+		const idx = chapters.findIndex((f) => f.path === file.path);
+		let previous = "";
+		for (let i = idx - 1; i >= 0 && !previous; i--) {
+			const p = proseOnly(await this.app.vault.read(chapters[i])).trim();
+			if (p) previous = `END OF THE PREVIOUS CHAPTER ("${chapters[i].basename}"):\n${p.slice(-3000)}`;
+		}
+		let voice = "";
+		for (const f of chapters) {
+			if (f.path === file.path || this.isAiWritten(f)) continue;
+			const p = proseOnly(await this.app.vault.read(f)).trim();
+			if (p.length > 800) { voice = `A SAMPLE OF THE AUTHOR'S OWN WRITING (match this voice):\n${p.slice(0, 2500)}`; break; }
+		}
+		const words = this.settings.chapterWords || 2500;
+		const res = obj(await this.ai.json(P.writeChapterPrompt(words),
+			[contextBlock(ctx), previous, voice, `WRITE THE CHAPTER "${file.basename}".`].filter(Boolean).join("\n\n"),
+			{ maxTokens: Math.min(16000, Math.round(words * 2.4) + 1500), temperature: 0.8 }));
+		const chapter = str(res.chapter).trim();
+		if (chapter.length < 200) throw new Error(`The draft of ${file.basename} came back empty. Please try again.`);
+		const summary = str(res.summary).trim();
+		let wrote = false;
+		await this.app.vault.process(file, (t) => {
+			if (proseOnly(t).trim()) return t;                   // the author started writing while we waited
+			wrote = true;
+			return `${t.replace(/\s*$/, "")}\n\n> [!note] AI draft\n> Written by Story Companion from your plan. Read it and make it your own.\n\n${chapter}\n`;
+		});
+		if (!wrote) return;
+		await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+			fm["ai-written"] = true;
+			fm.status = "ai draft";
+			if (summary) fm.summary = summary;
+		});
+	}
+
+	isAiWritten(f: TFile): boolean {
+		return this.app.metadataCache.getFileCache(f)?.frontmatter?.["ai-written"] === true;
+	}
+
 	async addFact(chapter: TFile, fact: { subject: string; kind: string; fact: string }): Promise<string> {
 		const root = storyRoot(this.app, chapter);
 		if (!root) throw new Error("No story folder");
@@ -317,7 +419,7 @@ export default class StoryCompanion extends Plugin {
 					`STORY OVERVIEW:\n${ctx.overview}`, `CHAPTER SUMMARIES:\n${ctx.earlier}`, `THE OPENING OF CHAPTER 1:\n${opening}`].join("\n\n"),
 				{ maxTokens: 6000, temperature: 0.7 }));
 			const dir = `${root.path}/${PUBLISH}`;
-			const note = await writeText(this.app, `${dir}/Marketing pack.md`, marketingNote(meta, m, str(obj(meta.cover).palette, "night")));
+			const note = await writeText(this.app, `${dir}/Marketing pack.md`, marketingNote(meta, m, str(obj(meta.cover).palette, "night"), chapters.filter((f) => this.isAiWritten(f)).map((f) => f.basename)));
 			await writeText(this.app, `${dir}/Excerpt.md`, excerpt(this.app, first, chapters[0].name));
 			await saveStoryMeta(this.app, root, { tagline: str(m.tagline), blurb: str(m.blurb) });
 			await this.app.workspace.getLeaf(false).openFile(note);

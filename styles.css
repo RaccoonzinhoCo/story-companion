@@ -62,3 +62,4 @@
 .sc-cover-form { flex: 1; min-width: 260px; }
 .sc-cover-form .setting-item { padding: 6px 0; }
 .sc-cover-form select { max-width: 220px; }
+.sc-ai-warning { margin: 0.5em 0 1em; }

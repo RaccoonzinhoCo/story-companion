@@ -1,7 +1,7 @@
 # Story Companion: how to use it
 
 > **Tip:** The idea
-> **You write your book. Story Companion helps.** It plans with you, checks your writing as you go, keeps your story consistent, and gets the finished book ready to publish. It suggests; you decide. It never rewrites your chapters on its own.
+> **You write your book. Story Companion helps.** It plans with you, checks your writing as you go, keeps your story consistent, and gets the finished book ready to publish. It suggests; you decide. It never changes your chapters on its own. If you ask, it can also draft empty chapters for you (section 8).
 
 Everything below works on Windows, Mac, Linux, Android and iPhone.
 
@@ -98,7 +98,22 @@ Each problem shows where the established fact comes from, and a fix you can appl
 
 ---
 
-## 8. Make the cover
+## 8. Let the AI draft chapters (optional)
+
+If you'd rather have a first draft to work from, Story Companion can write chapters for you from your plan.
+
+- **Write this chapter with AI** (command palette): open an **empty** chapter (one with only its plan box) and run it. The draft uses the chapter's plan, your story bible, the summaries of earlier chapters, the end of the previous chapter, and a sample of your own writing so it matches your voice.
+- **Write all remaining empty chapters with AI**: drafts every empty chapter in order, each one following on from the last. A **Stop after this chapter** button stays on screen while it works.
+- Set the length in **Settings → Story Companion → Chapter length** (1,500 to 5,000 words).
+
+Chapters that already have text are **never** touched, so your own writing is safe. Each drafted chapter starts with an *AI draft* box (not exported) and gets the property **ai-written: true**. **Export book** then lists those chapters and reminds you that stores like Amazon KDP ask you to declare AI-generated text, and it can add a line saying so to the copyright page. If you rewrite a chapter fully in your own words, remove **ai-written** from its properties.
+
+> **Warning:** Cost and quality
+> Each chapter is one large request to DeepSeek (a few cents with the default model). Read every draft: AI text can be flat or repeat itself, and it's your book.
+
+---
+
+## 9. Make the cover
 
 **Design a cover** (panel button) draws a cover with code: no AI images. Choose:
 
@@ -113,7 +128,7 @@ Each problem shows where the established fact comes from, and a fix you can appl
 
 ---
 
-## 9. Export the book
+## 10. Export the book
 
 **Export book** collects every chapter in order (without the plan boxes, comments or links) and creates in **Publish**:
 
@@ -128,7 +143,7 @@ You can choose which chapters to include (for example only the ones marked *writ
 
 ---
 
-## 10. Marketing pack
+## 11. Marketing pack
 
 **Marketing pack** reads your story notes and writes a **Marketing pack** note in **Publish** with:
 
@@ -150,6 +165,7 @@ Only what each action needs goes to DeepSeek, over an encrypted connection:
 - **checking while you write:** the paragraph you just wrote, plus your character and place names
 - **review, continuity, finish:** the chapter, your story bible and the summaries of earlier chapters
 - **improve:** the selected passage and a little text around it
+- **AI chapter drafts:** the chapter's plan, your story bible, earlier summaries, the end of the previous chapter and a sample of your writing
 
 Nothing is sent while you aren't using it. Your notes stay in your vault. Your API key is stored in this vault's plugin settings.
 
@@ -166,6 +182,7 @@ Nothing is sent while you aren't using it. Your notes stay in your vault. Your A
 | Catch contradictions | Panel → *Check continuity* |
 | Wrap up a chapter | Panel → *Finish chapter* → *Add all* |
 | Get unstuck | Panel → *Ideas* |
+| Get an AI first draft | Command palette → *Write this chapter with AI* (or *Write all remaining empty chapters with AI*) |
 | Make the cover | Panel → *Design a cover* |
 | Make the book files | Panel → *Export book* |
 | Prepare the launch | Panel → *Marketing pack* |

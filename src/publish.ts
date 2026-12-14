@@ -77,8 +77,10 @@ export async function collectBook(app: App, root: TFolder, meta: BookMeta, onlyW
 
 interface ExportChoices {
 	title: string; subtitle: string; author: string; language: string; dedication: string; copyright: string;
-	trim: string; epub: boolean; pdf: boolean; docx: boolean; onlyWritten: boolean; recto: boolean;
+	trim: string; epub: boolean; pdf: boolean; docx: boolean; onlyWritten: boolean; recto: boolean; aiLine: boolean;
 }
+
+export const AI_LINE = "Parts of this book were written with the help of AI.";
 
 export class ExportModal extends Modal {
 	constructor(app: App, private root: TFolder) { super(app); }
@@ -88,7 +90,7 @@ export class ExportModal extends Modal {
 		const v = {
 			title: str(fm.title, this.root.name), subtitle: str(fm.subtitle), author: str(fm.author),
 			language: str(fm.language, "en"), dedication: str(fm.dedication), copyright: str(fm.copyright),
-			trim: str(fm["print-trim"], "6x9"), epub: true, pdf: true, docx: true, onlyWritten: false, recto: false,
+			trim: str(fm["print-trim"], "6x9"), epub: true, pdf: true, docx: true, onlyWritten: false, recto: false, aiLine: true,
 		};
 		const { contentEl: el } = this;
 		this.setTitle("Export book");
@@ -102,6 +104,15 @@ export class ExportModal extends Modal {
 		new Setting(el).setName("Dedication").setDesc("Optional").addTextArea((t) => t.setValue(v.dedication).onChange((x) => (v.dedication = x)));
 		new Setting(el).setName("Copyright page").setDesc("Leave empty for \"Copyright © year author. All rights reserved.\"")
 			.addTextArea((t) => t.setValue(v.copyright).onChange((x) => (v.copyright = x)));
+		const aiChapters = chapterFiles(this.app, this.root).filter((f) => this.app.metadataCache.getFileCache(f)?.frontmatter?.["ai-written"] === true);
+		if (aiChapters.length) {
+			const warn = el.createDiv({ cls: "callout sc-ai-warning", attr: { "data-callout": "warning" } });
+			warn.createDiv({ cls: "callout-title", text: `${aiChapters.length} chapter${aiChapters.length === 1 ? " was" : "s were"} written by AI` });
+			warn.createDiv({ cls: "callout-content", text: "Stores ask about this when you publish. On Amazon KDP, answer \"Yes\" to the AI-generated content question for text. "
+				+ "Chapters: " + aiChapters.map((f) => f.basename).join(", ") + ". After you've rewritten a chapter in your own words, remove \"ai-written\" from its properties." });
+			new Setting(el).setName("Say so on the copyright page").setDesc(AI_LINE)
+				.addToggle((tg) => tg.setValue(v.aiLine).onChange((x) => (v.aiLine = x)));
+		} else v.aiLine = false;
 		new Setting(el).setName("Formats").setHeading();
 		new Setting(el).setName("EPUB (e-readers, phones, stores)").addToggle((t) => t.setValue(v.epub).onChange((x) => (v.epub = x)));
 		new Setting(el).setName("Print-ready PDF (paperback interior)").addToggle((t) => t.setValue(v.pdf).onChange((x) => (v.pdf = x)));
@@ -123,7 +134,9 @@ export class ExportModal extends Modal {
 	private async run(v: ExportChoices) {
 		const app = this.app, root = this.root;
 		await saveStoryMeta(app, root, { title: v.title, subtitle: v.subtitle, author: v.author, language: v.language, dedication: v.dedication, copyright: v.copyright, "print-trim": v.trim });
-		const meta: BookMeta = { title: v.title.trim(), subtitle: v.subtitle.trim(), author: v.author.trim(), language: v.language, dedication: v.dedication.trim(), copyright: v.copyright.trim() };
+		let copyright = v.copyright.trim();
+		if (v.aiLine) copyright = `${copyright || `Copyright © ${new Date().getFullYear()} ${v.author.trim()}. All rights reserved.`}\n\n${AI_LINE}`;
+		const meta: BookMeta = { title: v.title.trim(), subtitle: v.subtitle.trim(), author: v.author.trim(), language: v.language, dedication: v.dedication.trim(), copyright };
 		const { book, skipped } = await collectBook(app, root, meta, v.onlyWritten);
 		if (!book.chapters.length) throw new Error("No chapters with text yet.");
 		const base = `${root.path}/${PUBLISH}/${safeFileName(meta.title)}`;
@@ -251,7 +264,7 @@ export function excerpt(app: App, chapterText: string, fileName: string, words =
 	return `# ${c.title}\n\n${out.join("\n\n")}${n >= words ? "\n\n*(continued in the book)*" : ""}\n`;
 }
 
-export function marketingNote(meta: Record<string, unknown>, m: Record<string, unknown>, paletteKey: string): string {
+export function marketingNote(meta: Record<string, unknown>, m: Record<string, unknown>, paletteKey: string, aiChapters: string[] = []): string {
 	const p = PALETTES[paletteKey] ?? PALETTES.night;
 	const list = (a: unknown) => strs(a).map((x) => `- ${x}`).join("\n");
 	const title = str(meta.title, "Your book");
@@ -329,7 +342,9 @@ ${list(m.notes)}
 4. Pricing and territories, then publish. Order a proof copy of the paperback before announcing it.
 
 ## AI disclosure: be honest
-You wrote this book. Story Companion only *suggested* corrections and rewrites you chose to accept, and the cover was drawn by code (and your own drawing), not by an image AI.
+${aiChapters.length
+	? `**${aiChapters.length} chapter${aiChapters.length === 1 ? " was" : "s were"} written by AI** (${aiChapters.join(", ")}). That is AI-*generated* text: declare it, even after you edit it, unless you rewrote it in your own words. The cover was drawn by code (and your own drawing), not by an image AI.`
+	: "You wrote this book. Story Companion only *suggested* corrections and rewrites you chose to accept, and the cover was drawn by code (and your own drawing), not by an image AI."}
 - **Amazon KDP** separates AI-*generated* content (must be disclosed) from AI-*assisted* editing of your own text. Read KDP's current content guidelines when you publish and answer for what you actually used.
 - **itch.io** asks about AI-generated content when you create the page. If you accepted many AI rewrites, say so in the description (for example: "Written by me; edited with AI-assisted suggestions").
 `;

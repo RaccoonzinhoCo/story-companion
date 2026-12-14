@@ -14,6 +14,7 @@ export interface Settings {
 	ignored: string[];
 	usage: Usage;
 	tutorialShown: boolean;
+	chapterWords: number;       // length of chapters the AI drafts
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -28,6 +29,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	ignored: [],
 	usage: { requests: 0, promptTokens: 0, completionTokens: 0 },
 	tutorialShown: false,
+	chapterWords: 2500,
 };
 
 export class SettingsTab extends PluginSettingTab {
@@ -71,10 +73,18 @@ export class SettingsTab extends PluginSettingTab {
 		new Setting(el).setName("Ignored suggestions").setDesc(`${s.ignored.length} suggestion(s) you chose to ignore.`)
 			.addButton((b) => b.setButtonText("Forget them").onClick(() => { s.ignored = []; save(); this.display(); }));
 
+		new Setting(el).setName("Chapters written by AI").setHeading();
+		new Setting(el).setName("Chapter length")
+			.setDesc("About how many words \"Write this chapter with AI\" aims for. AI drafts only go into chapters that have no text yet, and they are marked as AI-written.")
+			.addDropdown((d) => d.addOptions({ "1500": "1,500 words", "2500": "2,500 words", "3500": "3,500 words", "5000": "5,000 words" })
+				.setValue(String(s.chapterWords)).onChange((v) => { s.chapterWords = Number(v); save(); }));
+
 		new Setting(el).setName("Usage").setHeading();
 		const u = s.usage;
 		new Setting(el).setName(`${u.requests} requests, ${(u.promptTokens / 1000).toFixed(0)}k tokens in, ${(u.completionTokens / 1000).toFixed(0)}k out`)
 			.setDesc("Counted on this device. Check the exact cost on platform.deepseek.com.")
 			.addButton((b) => b.setButtonText("Reset").onClick(() => { s.usage = { requests: 0, promptTokens: 0, completionTokens: 0 }; save(); this.display(); }));
+		new Setting(el).setName("Support Story Companion").setDesc("Free plugin. Optional tip, never required.")
+			.addButton((b) => b.setButtonText("Ko-fi").onClick(() => window.open("https://ko-fi.com/raccoonzinho")));
 	}
 }

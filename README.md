@@ -1,6 +1,6 @@
 # Story Companion (Obsidian plugin)
 
-A writing companion for authors who write their own books. **You write; it suggests.** It never rewrites your chapters on its own.
+A writing companion for authors. **You write; it suggests.** It never changes your chapters on its own. If you want, it can also draft chapters for you, but only empty ones, only when you ask, and it marks them as AI-written.
 
 ## What it does
 - **Plan a story from an idea.** Tell your story in a few lines. It creates a story folder with a story bible (one note per character and place, world rules, timeline, outline), a chapter plan, open questions and ideas. Each chapter note has its plan in a collapsed "plan" box.
@@ -10,6 +10,7 @@ A writing companion for authors who write their own books. **You write; it sugge
 - **Check continuity.** Compares the chapter with the bible and earlier chapters: changed eye colours, timeline slips, characters knowing things too early.
 - **Finish a chapter.** Saves a summary in the chapter's properties (used by later continuity checks) and suggests new facts to add to the bible.
 - **Ideas.** Ask for what could happen next, a stronger ending, a twist, a subplot...
+- **AI chapter drafts (optional).** *Write this chapter with AI* drafts an empty chapter from its plan, the story bible, the earlier chapters and a sample of your own writing. *Write all remaining empty chapters with AI* drafts the rest of the book in order, with a stop button. Chapters with text are never touched. Drafted chapters are tagged `ai-written`, and Export reminds you to declare AI-generated text (and can say so on the copyright page).
 - **Covers drawn by code, no AI images.** Five styles (night sea, sunrise, minimal, art deco, your own drawing), six palettes, shuffle for variations. Saves an e-book cover (1600 x 2560), an itch.io cover (630 x 500) and a paperback wrap with spine and barcode space.
 - **Export.** EPUB 3 (passes EPUBCheck), a print-ready paperback PDF (trim sizes 5 x 8, 5.5 x 8.5, 6 x 9, A5; mirrored margins, justified text, page numbers) and DOCX.
 - **Marketing pack.** Tagline, blurb, store page, KDP keywords and categories, itch.io tags, launch post, Reddit and social posts, an excerpt, and upload checklists. It never invents reviews or awards.
@@ -24,6 +25,8 @@ Works on Windows, Mac, Linux, Android and iPhone. Uses your own DeepSeek API key
 - **No telemetry.** The plugin collects no analytics. The usage counter in the settings is counted on your device only.
 - **Your key.** It's stored in this vault's plugin data (`.obsidian/plugins/story-companion/data.json`). Don't share that folder.
 - **Files.** The plugin only reads and writes notes and files inside your vault (story folders and their `Publish` folder).
+
+- **Support.** Story Companion is free. If it helps you, you can leave a tip at https://ko-fi.com/raccoonzinho. Tips are optional and nothing in the plugin depends on them.
 
 ## Install
 **From Obsidian:** Settings → Community plugins → Browse → search "Story Companion" → Install → Enable (once it's listed in the community directory).

@@ -1,5 +1,6 @@
 // All prompts in one place. Every prompt asks for JSON (DeepSeek's JSON mode requires the word "JSON").
 // The core rule everywhere: the author writes. The AI suggests, explains, and never takes over the story.
+// The one exception is writeChapterPrompt: the author asks for it, and it only fills chapters that are still empty.
 
 const AUTHOR_RULES = `You are helping an author with THEIR OWN book. The author writes; you only suggest.
 - Keep the author's voice, word choices, tense, point of view and language. Never "upgrade" plain writing into purple prose.
@@ -144,4 +145,21 @@ Fields:
 - "notes": 2 to 4 short tips for this book's launch (in ${feedbackLang}).
 
 Return JSON: {"tagline":"...","blurb":"...","shortDescription":"...","storePage":"...","keywords":["..."],"categories":["..."],"tags":["..."],"audience":"...","announcement":"...","reddit":{"title":"...","body":"..."},"social":["..."],"notes":["..."]}`;
+}
+
+/** Draft a whole chapter from the plan. Only used when the author asks for it, and only for empty chapters. */
+export function writeChapterPrompt(words: number): string {
+	return `You are a skilled novelist drafting ONE chapter of a book for its author, from the author's story bible and chapter plan.
+- Follow THIS CHAPTER'S PLAN: every planned event happens, in a sensible order. Don't jump ahead to later chapters' events, and don't resolve what later chapters resolve.
+- Stay consistent with the story bible and the earlier chapters: names, ages, appearances, relationships, places, world rules, what each character knows, and the timeline.
+- Continue naturally from where the previous chapter ended.
+- Use the point of view and tense the story uses. If a sample of the author's own writing is given, match its voice, sentence length, vocabulary and tone closely.
+- Write in the same language as the story notes and earlier chapters.
+- Show, don't tell: scenes with action, dialogue and sensory detail. Give each character the voice described in the bible. Vary sentence length. Avoid clichés, purple prose and stock phrases.
+- About ${words} words. Separate paragraphs with a blank line. Use the dialogue punctuation normal for the language. Scene breaks: a line with only "* * *".
+- No chapter title or number (the note already has one), no notes or comments: only the prose of the chapter.
+
+Also write "summary": 3 to 5 sentences, in the same language, of what happens in the chapter and what changes, so later chapters stay consistent.
+
+Return JSON: {"chapter":"...","summary":"..."}`;
 }
