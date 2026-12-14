@@ -60,6 +60,7 @@ export default class StoryCompanion extends Plugin {
 		this.addCommand({ id: "marketing-pack", name: "Create the marketing pack", callback: () => this.withStory((root) => this.marketing(root)) });
 		this.addCommand({ id: "write-chapter-ai", name: "Write this chapter with AI (empty chapters only)", callback: () => this.writeThisChapter() });
 		this.addCommand({ id: "write-all-ai", name: "Write all remaining empty chapters with AI", callback: () => this.withStory((root) => void this.writeRemaining(root)) });
+		this.addCommand({ id: "review-book", name: "Review the whole book (what is written so far)", callback: () => this.withStory((root) => void this.reviewBook(root)) });
 		this.addCommand({ id: "change-story", name: "Ask the AI to change the story (chapters, whole book or bible)", callback: () => this.changeDialog() });
 		this.addCommand({ id: "answer-questions", name: "Answer the story's open questions", callback: () => this.withStory((root) => void this.answerQuestions(root)) });
 		this.addCommand({ id: "open-tutorial", name: "Open the tutorial", callback: () => this.openTutorial() });
@@ -366,6 +367,74 @@ export default class StoryCompanion extends Plugin {
 			panel.show({ kind: "changes", rootPath: root.path, instruction: req.instruction || "Apply the suggestions", items, failed, stamp: st, stopped: this.stopChanging });
 		} catch (e) {
 			panel.show({ kind: "error", title: "Changes", message: (e as Error).message });
+		} finally {
+			notice.hide();
+			this.changing = false;
+		}
+	}
+
+	/** Read every written chapter against the bible and the plan, then list what doesn't match or could be written better. */
+	private async reviewBook(root: TFolder) {
+		if (!this.ai.ready) { new Notice("Add your DeepSeek API key in Settings → Story Companion first."); return; }
+		if (this.changing || this.writing) { new Notice("The AI is already busy with another request."); return; }
+		const written: TFile[] = [];
+		for (const f of chapterFiles(this.app, root)) if (proseOnly(await this.app.vault.read(f)).trim().length > 200) written.push(f);
+		if (!written.length) { new Notice("There are no written chapters to review yet."); return; }
+		this.changing = true; this.stopChanging = false;
+		const panel = await this.openPanel();
+		panel.show({ kind: "loading", title: `Reviewing ${written.length} chapter${written.length === 1 ? "" : "s"}…` });
+		let done = 0;
+		const notice = new Notice("", 0);
+		const progress = () => notice.setMessage(createFragment((d) => {
+			d.createDiv({ text: `Reviewing the book… ${done} of ${written.length} chapters` });
+			const b = d.createEl("button", { text: "Stop", cls: "mod-warning" });
+			b.addEventListener("click", (ev) => { ev.stopPropagation(); this.stopChanging = true; b.setText("Stopping…"); b.disabled = true; });
+		}));
+		progress();
+		const found: ChangeItem[][] = written.map(() => []);
+		const failed: string[] = [];
+		try {
+			const lang = this.settings.feedbackLanguage;
+			let next = 0;
+			const worker = async () => {
+				for (;;) {
+					const i = next++;
+					if (i >= written.length || this.stopChanging) return;
+					const f = written[i];
+					try {
+						const text = await this.app.vault.read(f);
+						const ctx = contextBlock(await storyContext(this.app, root, f, text));
+						const prose = proseOnly(text);
+						const res = obj(await this.ai.json(P.bookChapterReviewPrompt(lang), `${ctx}\n\nCHAPTER "${f.basename}":\n${cut(prose, 60000)}`,
+							{ maxTokens: 6000, temperature: 0.2, patient: true }));
+						for (const e of objs(res.issues)) {
+							const quote = str(e.quote), suggestion = str(e.suggestion);
+							if (!quote.trim() || quote === suggestion || !findQuote(text, quote)) continue;
+							found[i].push({ path: f.path, name: f.basename, quote, replacement: suggestion, reason: str(e.problem), kind: str(e.type, "writing"), manual: !suggestion.trim() });
+						}
+					} catch (e) {
+						const msg = (e as Error).message;
+						failed.push(`${f.basename}: ${msg}`);
+						if (/API key|balance/i.test(msg)) this.stopChanging = true;
+					}
+					done++; progress();
+				}
+			};
+			await Promise.all([worker(), worker(), worker()]);
+			let notes: { area: string; note: string }[] = [];
+			if (!this.stopChanging || done === written.length) {
+				try {
+					const ctx = await storyContext(this.app, root, null);
+					const all = chapterFiles(this.app, root);
+					const summaries = all.map((f) => `${f.basename}: ${str(obj(this.app.metadataCache.getFileCache(f)?.frontmatter).summary) || (written.includes(f) ? "(written, no summary yet)" : "(not written yet)")}`).join("\n");
+					const res = obj(await this.ai.json(P.bookOverviewPrompt(lang), `STORY OVERVIEW:\n${ctx.overview}\n\nSTORY BIBLE:\n${ctx.bible}\n\nCHAPTERS:\n${cut(summaries, 30000)}`, { maxTokens: 3000, temperature: 0.3, patient: true }));
+					notes = objs(res.notes).map((n) => ({ area: str(n.area), note: str(n.note) })).filter((n) => n.note);
+				} catch (e) { failed.push(`Big-picture notes: ${(e as Error).message}`); }
+			}
+			panel.show({ kind: "changes", rootPath: root.path, title: `Book review (${found.flat().length} passages)`, notes, instruction: `${done} of ${written.length} written chapters reviewed against the story bible and the plan.`,
+				items: found.flat(), failed, stamp: stamp(), stopped: this.stopChanging });
+		} catch (e) {
+			panel.show({ kind: "error", title: "Book review", message: (e as Error).message });
 		} finally {
 			notice.hide();
 			this.changing = false;

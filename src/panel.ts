@@ -15,7 +15,7 @@ export type PanelResult =
 	| { kind: "review"; file: TFile; summary: string; strengths: string[]; notes: { area: string; note: string }[]; passages: { quote: string; problem: string; suggestion: string }[] }
 	| { kind: "continuity"; file: TFile; issues: { quote: string; problem: string; source: string; suggestion: string }[] }
 	| { kind: "finish"; file: TFile; summary: string; conflicts: string[]; facts: { subject: string; kind: string; fact: string; isNew: boolean; added?: string }[] }
-	| { kind: "changes"; rootPath: string; instruction: string; items: ChangeItem[]; failed: string[]; stamp: string; stopped: boolean }
+	| { kind: "changes"; rootPath: string; instruction: string; title?: string; notes?: { area: string; note: string }[]; items: ChangeItem[]; failed: string[]; stamp: string; stopped: boolean }
 	| { kind: "ideas"; file: TFile | null; request: string; ideas: { title: string; idea: string; why: string }[] };
 
 const LABEL: Record<string, string> = { spelling: "Spelling", grammar: "Grammar", punctuation: "Punctuation", dialogue: "Dialogue", style: "Style" };
@@ -45,6 +45,7 @@ export class CompanionPanel extends ItemView {
 		act("book-open-check", "Review chapter", "review-chapter");
 		act("link", "Check continuity", "check-continuity");
 		act("check-circle", "Finish chapter", "finish-chapter");
+		act("scan-search", "Review whole book", "review-book");
 		act("pencil-line", "Ask AI to change", "change-story");
 		act("message-circle-question", "Answer questions", "answer-questions");
 		act("lightbulb", "Ideas", "brainstorm");
@@ -227,9 +228,18 @@ export class CompanionPanel extends ItemView {
 	}
 
 	private renderChanges(box: HTMLElement, r: Extract<PanelResult, { kind: "changes" }>, title: (t: string) => void) {
-		const open = r.items.filter((i) => !i.state);
-		title(`Proposed changes (${r.items.length})`);
+		const open = r.items.filter((i) => !i.state && !i.manual);
+		title(r.title ?? `Proposed changes (${r.items.length})`);
 		box.createDiv({ cls: "sc-muted", text: r.instruction.length > 220 ? r.instruction.slice(0, 220) + "…" : r.instruction });
+		if (r.notes?.length) {
+			box.createDiv({ cls: "sc-sub", text: "The book as a whole" });
+			for (const n of r.notes) {
+				const item = box.createDiv({ cls: "sc-item" });
+				item.createSpan({ cls: "sc-badge", text: n.area });
+				item.createDiv({ text: n.note });
+			}
+			if (r.items.length) box.createDiv({ cls: "sc-sub", text: `Passages (${r.items.length})` });
+		}
 		if (r.stopped) box.createDiv({ cls: "sc-muted", text: "You stopped the search early: only the notes looked at so far are included." });
 		if (!r.items.length) box.createDiv({ cls: "sc-feedback", text: "The AI found nothing to change for this request." });
 		const applyMany = async (list: ChangeItem[]) => {
@@ -246,7 +256,7 @@ export class CompanionPanel extends ItemView {
 		for (const i of r.items) {
 			if (i.path !== lastPath) {
 				lastPath = i.path;
-				const per = r.items.filter((x) => x.path === i.path && !x.state);
+				const per = r.items.filter((x) => x.path === i.path && !x.state && !x.manual);
 				const sub = box.createDiv({ cls: "sc-sub", text: i.name });
 				if (per.length > 1) {
 					const b = sub.createEl("button", { text: `Apply ${per.length} here`, cls: "sc-inline" });
@@ -254,14 +264,20 @@ export class CompanionPanel extends ItemView {
 				}
 			}
 			const item = box.createDiv({ cls: i.state ? "sc-item sc-done" : "sc-item" });
+			if (i.kind) item.createSpan({ cls: "sc-badge", text: ({ bible: "Doesn't match the bible", plan: "Plan", writing: "Writing" } as Record<string, string>)[i.kind] ?? i.kind });
 			item.createDiv({ cls: "sc-quote", text: i.quote });
-			item.createDiv({ cls: "sc-sub-small", text: "Becomes" });
-			item.createDiv({ cls: "sc-rewrite", text: i.replacement || "(deleted)" });
-			if (i.reason) item.createDiv({ cls: "sc-reason", text: i.reason });
+			if (i.manual) {
+				if (i.reason) item.createDiv({ text: i.reason });
+				item.createDiv({ cls: "sc-reason", text: "You decide which version is right: change the chapter or the bible." });
+			} else {
+				item.createDiv({ cls: "sc-sub-small", text: "Becomes" });
+				item.createDiv({ cls: "sc-rewrite", text: i.replacement || "(deleted)" });
+				if (i.reason) item.createDiv({ cls: "sc-reason", text: i.reason });
+			}
 			const row = item.createDiv({ cls: "sc-buttons" });
 			if (i.state) row.createSpan({ cls: "sc-muted", text: i.state === "applied" ? "Applied" : "Couldn't find this passage anymore" });
 			else {
-				this.button(row, "Apply", true, () => applyMany([i]));
+				if (!i.manual) this.button(row, "Apply", true, () => applyMany([i]));
 				const f = this.app.vault.getAbstractFileByPath(i.path);
 				if (f instanceof TFile) this.button(row, "Show", false, () => this.reveal(f, i.quote));
 				this.button(row, "Skip", false, () => { r.items.splice(r.items.indexOf(i), 1); this.renderResult(); });

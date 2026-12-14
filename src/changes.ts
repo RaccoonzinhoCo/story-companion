@@ -14,6 +14,8 @@ export interface ChangeItem {
 	replacement: string;
 	reason: string;
 	state?: "applied" | "missing";
+	kind?: string;        // a book review's label: bible, plan, writing
+	manual?: boolean;     // no replacement: the author must decide (Show only)
 }
 
 export interface ChangeRequest { instruction: string; scope: Scope; auto: boolean; useSuggestions: boolean; }
@@ -58,7 +60,7 @@ async function ensureFolders(app: App, path: string) {
 export async function applyChanges(app: App, root: TFolder, items: ChangeItem[], stamp: string): Promise<{ done: number; missing: number }> {
 	let done = 0, missing = 0;
 	const byPath = new Map<string, ChangeItem[]>();
-	for (const i of items) if (i.state !== "applied") byPath.set(i.path, [...(byPath.get(i.path) ?? []), i]);
+	for (const i of items) if (i.state !== "applied" && !i.manual) byPath.set(i.path, [...(byPath.get(i.path) ?? []), i]);
 	for (const [path, list] of byPath) {
 		const file = app.vault.getAbstractFileByPath(path);
 		if (!(file instanceof TFile)) { list.forEach((i) => (i.state = "missing")); missing += list.length; continue; }

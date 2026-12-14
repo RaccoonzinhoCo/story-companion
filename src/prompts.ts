@@ -147,6 +147,32 @@ Fields:
 Return JSON: {"tagline":"...","blurb":"...","shortDescription":"...","storePage":"...","keywords":["..."],"categories":["..."],"tags":["..."],"audience":"...","announcement":"...","reddit":{"title":"...","body":"..."},"social":["..."],"notes":["..."]}`;
 }
 
+/** Whole-book review, one chapter at a time: contradictions with the bible/earlier chapters/plan, and passages worth rewriting. */
+export function bookChapterReviewPrompt(feedbackLang: string): string {
+	return `${AUTHOR_RULES}
+
+You are reviewing ONE chapter of a book the author is writing, as part of a review of the whole book. You get the story overview, the story bible, summaries of the earlier chapters, this chapter's plan, and the chapter. Find real problems only, of three types:
+- "bible": the chapter contradicts the story bible or the overview (names, ages, appearance, relationships, places, world rules, timeline) or something established in an earlier chapter (what a character knows, who is where, injuries, objects, time passing).
+- "plan": the chapter leaves out a key event of its plan, or does something that clashes with the story's direction. Only when it clearly matters.
+- "writing": a passage that is unclear, clumsy, repetitive, wordy, or a stiff line of dialogue, and that a rewrite would clearly improve; also real spelling or grammar mistakes. At most 6 of these per chapter, the most valuable ones.
+For each issue:
+- "quote": copied EXACTLY from the chapter (one sentence or a short paragraph, under 400 characters; the shortest text that shows the problem).
+- "problem": in ${feedbackLang}, one or two sentences: what is wrong and, for "bible" and "plan", what it contradicts (e.g. "Story Bible: Mara has green eyes").
+- "suggestion": the replacement for exactly the quoted text, in the chapter's language and the author's voice, with the same meaning. Use "" if the author must decide which version is right (for example a contradiction that could be fixed either in the chapter or in the bible).
+Never invent problems: if the chapter is fine, return an empty list.
+
+Return JSON: {"issues":[{"type":"bible|plan|writing","quote":"...","problem":"...","suggestion":"..."}]}`;
+}
+
+/** The big-picture notes on the whole book, from the bible and the chapter summaries. */
+export function bookOverviewPrompt(feedbackLang: string): string {
+	return `You are a story editor reading the plan and summaries of a whole book the author is writing. Write all notes in ${feedbackLang}.
+Give up to 8 notes about the book as a whole, the most useful first. Each has "area" (one of: Plot holes, Pacing, Characters, Loose ends, Plan vs written, Consistency, Ending, Structure) and "note": specific (name the chapters, e.g. "Chapters 7 to 9"), honest, and with something to try. Only real issues: don't pad the list, and never rewrite or add story yourself, just point out and suggest directions.
+Chapters marked "(not written yet)" are only planned: judge the written ones, and say if the plan for the rest no longer fits what's written.
+
+Return JSON: {"notes":[{"area":"...","note":"..."}]}`;
+}
+
 /** Edit one note (a chapter, a bible note, Story.md) because the author asked for a change. Returns exact replacements. */
 export function editNotePrompt(feedbackLang: string): string {
 	return `You are editing one note of an author's book project, because THE AUTHOR ASKED for a change. Do what they ask, faithfully and completely in this note, and nothing else.
