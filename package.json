@@ -1,6 +1,6 @@
 {
   "name": "story-companion",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "A writing companion for Obsidian: plan your story, keep continuity, and get grammar and style suggestions while you write.",
   "main": "main.js",
   "scripts": {
