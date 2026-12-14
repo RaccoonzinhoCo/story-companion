@@ -13,7 +13,7 @@ export interface ChangeItem {
 	quote: string;
 	replacement: string;
 	reason: string;
-	state?: "applied" | "missing";
+	state?: "applied" | "missing" | "overlap";
 	kind?: string;        // a book review's label: bible, plan, writing
 	manual?: boolean;     // no replacement: the author must decide (Show only)
 }
@@ -57,8 +57,8 @@ async function ensureFolders(app: App, path: string) {
 }
 
 /** Apply changes to the notes, saving the original of each note once under "<story>/Backups/<stamp>/". */
-export async function applyChanges(app: App, root: TFolder, items: ChangeItem[], stamp: string): Promise<{ done: number; missing: number }> {
-	let done = 0, missing = 0;
+export async function applyChanges(app: App, root: TFolder, items: ChangeItem[], stamp: string): Promise<{ done: number; missing: number; overlap: number }> {
+	let done = 0, missing = 0, overlap = 0;
 	const byPath = new Map<string, ChangeItem[]>();
 	for (const i of items) if (i.state !== "applied" && !i.manual) byPath.set(i.path, [...(byPath.get(i.path) ?? []), i]);
 	for (const [path, list] of byPath) {
@@ -70,16 +70,29 @@ export async function applyChanges(app: App, root: TFolder, items: ChangeItem[],
 			await app.vault.create(backup, await app.vault.read(file));
 		}
 		await app.vault.process(file, (text) => {
+			// find every passage in the text as it is NOW, drop the ones that overlap another change, then
+			// apply from the end so earlier positions don't move (changing a sentence must not lose a change to its paragraph)
+			const placed: { i: ChangeItem; from: number; to: number }[] = [];
 			for (const i of list) {
 				const r = findQuote(text, i.quote);
 				if (!r) { i.state = "missing"; missing++; continue; }
-				text = text.slice(0, r[0]) + i.replacement + text.slice(r[1]);
-				i.state = "applied"; done++;
+				placed.push({ i, from: r[0], to: r[1] });
+			}
+			placed.sort((a, b) => a.from - b.from || (b.to - b.from) - (a.to - a.from));
+			const keep: typeof placed = [];
+			for (const p of placed) {
+				const last = keep[keep.length - 1];
+				if (last && p.from < last.to) { p.i.state = "overlap"; overlap++; continue; }
+				keep.push(p);
+			}
+			for (const p of keep.reverse()) {
+				text = text.slice(0, p.from) + p.i.replacement + text.slice(p.to);
+				p.i.state = "applied"; done++;
 			}
 			return text;
 		});
 	}
-	return { done, missing };
+	return { done, missing, overlap };
 }
 
 export const stamp = () => new Date().toISOString().slice(0, 16).replace(/[T:]/g, "-");

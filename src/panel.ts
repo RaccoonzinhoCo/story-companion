@@ -244,7 +244,7 @@ export class CompanionPanel extends ItemView {
 		if (!r.items.length) box.createDiv({ cls: "sc-feedback", text: "The AI found nothing to change for this request." });
 		const applyMany = async (list: ChangeItem[]) => {
 			const res = await this.plugin.applyChangeItems(r.rootPath, list, r.stamp);
-			new Notice(`${res.done} applied.${res.missing ? ` ${res.missing} couldn't be found anymore.` : ""} Originals saved in "Backups/${r.stamp}".`);
+			new Notice(`${res.done} applied.${res.overlap ? ` ${res.overlap} skipped because they overlap another change.` : ""}${res.missing ? ` ${res.missing} couldn't be found anymore.` : ""} Originals saved in "Backups/${r.stamp}".`);
 			this.renderResult();
 		};
 		if (open.length) {
@@ -275,12 +275,12 @@ export class CompanionPanel extends ItemView {
 				if (i.reason) item.createDiv({ cls: "sc-reason", text: i.reason });
 			}
 			const row = item.createDiv({ cls: "sc-buttons" });
-			if (i.state) row.createSpan({ cls: "sc-muted", text: i.state === "applied" ? "Applied" : "Couldn't find this passage anymore" });
+			if (i.state) row.createSpan({ cls: "sc-muted", text: i.state === "applied" ? "Applied" : i.state === "overlap" ? "Not applied: it overlaps another change here. Review again to get it afresh" : "Couldn't find this passage anymore" });
 			else {
 				if (!i.manual) this.button(row, "Apply", true, () => applyMany([i]));
 				const f = this.app.vault.getAbstractFileByPath(i.path);
 				if (f instanceof TFile) this.button(row, "Show", false, () => this.reveal(f, i.quote));
-				this.button(row, "Skip", false, () => { r.items.splice(r.items.indexOf(i), 1); this.renderResult(); });
+				this.button(row, "Skip", false, () => { this.plugin.logReviewed(i.path, i.quote); r.items.splice(r.items.indexOf(i), 1); this.renderResult(); });
 			}
 		}
 		if (r.failed.length) {

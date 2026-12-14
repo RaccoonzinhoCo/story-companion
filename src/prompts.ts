@@ -148,13 +148,14 @@ Return JSON: {"tagline":"...","blurb":"...","shortDescription":"...","storePage"
 }
 
 /** Whole-book review, one chapter at a time: contradictions with the bible/earlier chapters/plan, and passages worth rewriting. */
-export function bookChapterReviewPrompt(feedbackLang: string): string {
+export function bookChapterReviewPrompt(feedbackLang: string, reviewedBefore = false): string {
 	return `${AUTHOR_RULES}
 
 You are reviewing ONE chapter of a book the author is writing, as part of a review of the whole book. You get the story overview, the story bible, summaries of the earlier chapters, this chapter's plan, and the chapter. Find real problems only, of three types:
 - "bible": the chapter contradicts the story bible or the overview (names, ages, appearance, relationships, places, world rules, timeline) or something established in an earlier chapter (what a character knows, who is where, injuries, objects, time passing).
 - "plan": the chapter leaves out a key event of its plan, or does something that clashes with the story's direction. Only when it clearly matters.
-- "writing": a passage that is unclear, clumsy, repetitive, wordy, or a stiff line of dialogue, and that a rewrite would clearly improve; also real spelling or grammar mistakes. At most 6 of these per chapter, the most valuable ones.
+- "writing": a passage that is unclear, clumsy, repetitive, wordy, or a stiff line of dialogue, and that a rewrite would clearly improve; also real spelling or grammar mistakes. ${reviewedBefore ? "This chapter was already reviewed and its fixes applied: only report real mistakes (spelling, grammar, confusing sentences), at most 2, and NO matters of taste." : "At most 4 of these per chapter, the most valuable ones."}
+Quotes must never overlap: pick one passage per spot (a sentence or a paragraph, not both).
 For each issue:
 - "quote": copied EXACTLY from the chapter (one sentence or a short paragraph, under 400 characters; the shortest text that shows the problem).
 - "problem": in ${feedbackLang}, one or two sentences: what is wrong and, for "bible" and "plan", what it contradicts (e.g. "Story Bible: Mara has green eyes").

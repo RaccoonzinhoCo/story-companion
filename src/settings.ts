@@ -15,6 +15,7 @@ export interface Settings {
 	usage: Usage;
 	tutorialShown: boolean;
 	chapterWords: number;       // length of chapters the AI drafts
+	reviewLog: Record<string, string[]>;   // per chapter: passages a book review already changed or that the author skipped
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -30,6 +31,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	usage: { requests: 0, promptTokens: 0, completionTokens: 0 },
 	tutorialShown: false,
 	chapterWords: 2500,
+	reviewLog: {},
 };
 
 export class SettingsTab extends PluginSettingTab {

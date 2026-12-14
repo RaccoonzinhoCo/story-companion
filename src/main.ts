@@ -405,11 +405,15 @@ export default class StoryCompanion extends Plugin {
 						const text = await this.app.vault.read(f);
 						const ctx = contextBlock(await storyContext(this.app, root, f, text));
 						const prose = proseOnly(text);
-						const res = obj(await this.ai.json(P.bookChapterReviewPrompt(lang), `${ctx}\n\nCHAPTER "${f.basename}":\n${cut(prose, 60000)}`,
+						const log = this.settings.reviewLog[f.path] ?? [];
+						const handled = log.length ? `\n\nALREADY HANDLED IN EARLIER REVIEWS (the author applied or declined these; don't raise them again, and don't suggest further changes to them):\n${log.slice(-25).map((x) => `- "${x.slice(0, 120)}"`).join("\n")}` : "";
+						const res = obj(await this.ai.json(P.bookChapterReviewPrompt(lang, log.length > 0), `${ctx}${handled}\n\nCHAPTER "${f.basename}":\n${cut(prose, 60000)}`,
 							{ maxTokens: 6000, temperature: 0.2, patient: true }));
 						for (const e of objs(res.issues)) {
 							const quote = str(e.quote), suggestion = str(e.suggestion);
 							if (!quote.trim() || quote === suggestion || !findQuote(text, quote)) continue;
+							const q = quote.trim();
+							if (log.some((x) => x.includes(q) || (x.length >= 30 && q.includes(x)))) continue;     // already handled
 							found[i].push({ path: f.path, name: f.basename, quote, replacement: suggestion, reason: str(e.problem), kind: str(e.type, "writing"), manual: !suggestion.trim() });
 						}
 					} catch (e) {
@@ -441,10 +445,22 @@ export default class StoryCompanion extends Plugin {
 		}
 	}
 
-	async applyChangeItems(rootPath: string, items: ChangeItem[], st: string): Promise<{ done: number; missing: number }> {
+	async applyChangeItems(rootPath: string, items: ChangeItem[], st: string): Promise<{ done: number; missing: number; overlap: number }> {
 		const root = this.app.vault.getAbstractFileByPath(rootPath);
 		if (!(root instanceof TFolder)) throw new Error("The story folder is gone.");
-		return applyChanges(this.app, root, items, st);
+		const res = await applyChanges(this.app, root, items, st);
+		for (const i of items) if (i.state === "applied" && i.replacement.trim().length >= 20) this.logReviewed(i.path, i.replacement);
+		return res;
+	}
+
+	/** Remember a passage the author has dealt with (applied or skipped), so the next book review doesn't raise it again. */
+	logReviewed(path: string, passage: string) {
+		const log = (this.settings.reviewLog[path] ??= []);
+		const p = passage.trim().slice(0, 300);
+		if (p.length < 12 || log.includes(p)) return;
+		log.push(p);
+		if (log.length > 80) log.splice(0, log.length - 80);
+		this.saveSoon();
 	}
 
 	// ---------- open questions ----------
