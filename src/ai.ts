@@ -8,6 +8,8 @@ export interface AiSettings {
 }
 
 class BadReply extends Error {}
+/** A hiccup that is worth trying again: no connection, a timeout, too many requests, a server error. */
+class Transient extends Error {}
 
 export interface Usage { requests: number; promptTokens: number; completionTokens: number; }
 
@@ -20,18 +22,21 @@ export class AiClient {
 	get ready(): boolean { return !!this.settings().apiKey.trim(); }
 
 	/** Ask for a JSON reply. A reply that can't be read (it happens now and then) is retried up to twice. */
-	async json<T = unknown>(system: string, user: string, opts: { maxTokens?: number; temperature?: number } = {}): Promise<T> {
+	async json<T = unknown>(system: string, user: string, opts: { maxTokens?: number; temperature?: number; patient?: boolean } = {}): Promise<T> {
+		// patient = a long job (a chapter): wait out a bad connection or a busy server instead of giving up
 		for (let attempt = 1; ; attempt++) {
 			try {
 				return await this.once<T>(system, user, opts);
 			} catch (e) {
-				if (!(e instanceof BadReply) || attempt >= 3) throw e;
-				console.warn(`Story Companion: unreadable reply (attempt ${attempt}), retrying`);
+				const retry = e instanceof BadReply ? attempt < 3 : e instanceof Transient && !!opts.patient && attempt < 6;
+				if (!retry) throw e;
+				console.warn(`Story Companion: ${(e as Error).message} (attempt ${attempt}), retrying`);
+				if (e instanceof Transient) await new Promise((r) => window.setTimeout(r, 5000 * attempt * attempt));
 			}
 		}
 	}
 
-	private async once<T>(system: string, user: string, opts: { maxTokens?: number; temperature?: number }): Promise<T> {
+	private async once<T>(system: string, user: string, opts: { maxTokens?: number; temperature?: number; patient?: boolean }): Promise<T> {
 		const s = this.settings();
 		if (!s.apiKey.trim()) throw new Error("Add your DeepSeek API key in Settings → Story Companion first.");
 		const url = s.baseUrl.replace(/\/+$/, "") + "/chat/completions";
@@ -46,15 +51,19 @@ export class AiClient {
 
 		let res;
 		try {
-			res = await requestUrl({
-				url, method: "POST", throw: false,
-				contentType: "application/json",
-				headers: { Authorization: `Bearer ${s.apiKey.trim()}` },
-				body: JSON.stringify(body),
-			});
-		} catch {
-			throw new Error("Couldn't reach DeepSeek. Check your internet connection.");
+			res = await Promise.race([
+				requestUrl({
+					url, method: "POST", throw: false,
+					contentType: "application/json",
+					headers: { Authorization: `Bearer ${s.apiKey.trim()}` },
+					body: JSON.stringify(body),
+				}),
+				new Promise<never>((_, rej) => window.setTimeout(() => rej(new Error("timeout")), opts.patient ? 360000 : 120000)),
+			]);
+		} catch (e) {
+			throw new Transient((e as Error).message === "timeout" ? "DeepSeek took too long to answer. Please try again." : "Couldn't reach DeepSeek. Check your internet connection.");
 		}
+		if (res.status === 429 || res.status >= 500) throw new Transient(res.status === 429 ? "Too many requests right now. Wait a moment and try again." : `DeepSeek is busy (error ${res.status}). Please try again.`);
 		if (res.status !== 200) {
 			const msg: Record<number, string> = {
 				401: "DeepSeek rejected the API key. Check it in Settings → Story Companion.",

@@ -107,9 +107,9 @@ export class ExportModal extends Modal {
 			.addTextArea((t) => t.setValue(v.copyright).onChange((x) => (v.copyright = x)));
 		const aiChapters = chapterFiles(this.app, this.root).filter((f) => this.app.metadataCache.getFileCache(f)?.frontmatter?.["ai-written"] === true);
 		if (aiChapters.length) {
-			const warn = el.createDiv({ cls: "callout sc-ai-warning", attr: { "data-callout": "warning" } });
-			warn.createDiv({ cls: "callout-title", text: `${aiChapters.length} chapter${aiChapters.length === 1 ? " was" : "s were"} written by AI` });
-			warn.createDiv({ cls: "callout-content", text: "Stores ask about this when you publish. On Amazon KDP, answer \"Yes\" to the AI-generated content question for text. "
+			const warn = el.createDiv({ cls: "sc-ai-warning" });
+			warn.createDiv({ cls: "sc-ai-title", text: `${aiChapters.length} chapter${aiChapters.length === 1 ? " was" : "s were"} written by AI` });
+			warn.createDiv({ cls: "sc-ai-text", text: "Stores ask about this when you publish. On Amazon KDP, answer \"Yes\" to the AI-generated content question for text. "
 				+ "Chapters: " + aiChapters.map((f) => f.basename).join(", ") + ". After you've rewritten a chapter in your own words, remove \"ai-written\" from its properties." });
 			new Setting(el).setName("Say so on the copyright page").setDesc(AI_LINE)
 				.addToggle((tg) => tg.setValue(v.aiLine).onChange((x) => (v.aiLine = x)));
@@ -128,11 +128,28 @@ export class ExportModal extends Modal {
 		new Setting(el).addButton((b) => b.setButtonText("Export").setCta().onClick(() => void (async () => {
 			if (!v.author.trim()) { new Notice("Add the author name first."); return; }
 			b.setDisabled(true).setButtonText("Exporting…");
-			try { await this.run(v); this.close(); } catch (e) { new Notice(`Export failed: ${(e as Error).message}`, 10000); b.setDisabled(false).setButtonText("Export"); }
+			try { this.done(await this.run(v)); } catch (e) { new Notice(`Export failed: ${(e as Error).message}`, 10000); b.setDisabled(false).setButtonText("Export"); }
 		})()));
 	}
 
-	private async run(v: ExportChoices) {
+	/** Replace the form with the list of files made, each with a button to open or share it (Obsidian hides EPUB/PDF/DOCX files on phones). */
+	private done(files: { label: string; path: string }[]) {
+		const { contentEl: el } = this;
+		el.empty();
+		this.setTitle("Your book is ready");
+		el.createEl("p", { cls: "sc-muted", text: `Saved in the "${this.root.name}/${PUBLISH}" folder. Tap a file to open it, or to share it with another app (e-reader, email, cloud storage).` });
+		for (const f of files) {
+			new Setting(el).setName(f.label).setDesc(f.path.split("/").pop() ?? f.path)
+				.addButton((b) => b.setButtonText("Open / share").setCta().onClick(() => {
+					const a = this.app as unknown as { openWithDefaultApp?: (p: string) => Promise<void> };
+					if (a.openWithDefaultApp) void a.openWithDefaultApp(f.path);
+					else new Notice(`The file is at ${f.path}`);
+				}));
+		}
+		new Setting(el).addButton((b) => b.setButtonText("Close").onClick(() => this.close()));
+	}
+
+	private async run(v: ExportChoices): Promise<{ label: string; path: string }[]> {
 		const app = this.app, root = this.root;
 		await saveStoryMeta(app, root, { title: v.title, subtitle: v.subtitle, author: v.author, language: v.language, dedication: v.dedication, copyright: v.copyright, "print-trim": v.trim });
 		let copyright = v.copyright.trim();
@@ -142,21 +159,30 @@ export class ExportModal extends Modal {
 		if (!book.chapters.length) throw new Error("No chapters with text yet.");
 		const base = `${root.path}/${PUBLISH}/${safeFileName(meta.title)}`;
 		const made: string[] = [];
+		const files: { label: string; path: string }[] = [];
 		const coverFile = app.vault.getAbstractFileByPath(normalizePath(`${root.path}/${PUBLISH}/cover-ebook.png`));
 		if (v.epub) {
 			const cover = coverFile instanceof TFile ? new Uint8Array(await app.vault.readBinary(coverFile)) : undefined;
 			await writeBinary(app, `${base}.epub`, buildEpub(book, cover)); made.push("EPUB" + (cover ? " (with cover)" : ""));
+			files.push({ label: "EPUB (e-readers, phones)", path: `${base}.epub` });
 		}
-		if (v.docx) { await writeBinary(app, `${base}.docx`, buildDocx(book, TRIMS[v.trim])); made.push("DOCX"); }
+		if (v.docx) { await writeBinary(app, `${base}.docx`, buildDocx(book, TRIMS[v.trim])); made.push("DOCX"); files.push({ label: "DOCX (Word)", path: `${base}.docx` }); }
 		let extra = "";
 		if (v.pdf) {
 			const r = await buildPdf(book, TRIMS[v.trim], { rectoChapters: v.recto });
 			await writeBinary(app, `${base} (print ${v.trim}).pdf`, r.bytes);
 			await saveStoryMeta(app, root, { "print-pages": r.pages });
 			made.push(`PDF (${r.pages} pages)`);
+			files.push({ label: `Print-ready PDF (${r.pages} pages)`, path: `${base} (print ${v.trim}).pdf` });
 			if (r.lostChars) extra = ` ${r.lostChars} character(s) can't be shown by the print font and became "?": check the PDF.`;
 		}
 		new Notice(`Exported ${book.chapters.length} chapters (${wordCount(book).toLocaleString()} words): ${made.join(", ")}.${skipped ? ` ${skipped} chapter(s) without text were skipped.` : ""}${extra}`, 12000);
+		// Obsidian hides files it can't edit (EPUB, PDF, DOCX) unless this is on: turn it on so they show in the file list
+		try {
+			const vault = app.vault as unknown as { getConfig?: (k: string) => unknown; setConfig?: (k: string, v: unknown) => void };
+			if (vault.getConfig?.("showUnsupportedFiles") === false) vault.setConfig?.("showUnsupportedFiles", true);
+		} catch { /* not available: the Open buttons still work */ }
+		return files;
 	}
 
 	onClose() { this.contentEl.empty(); }

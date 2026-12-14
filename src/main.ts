@@ -446,6 +446,9 @@ export default class StoryCompanion extends Plugin {
 			notice.setMessage(frag);
 		};
 		let done = 0;
+		// keep the phone screen on while writing: a locked screen suspends the app and the request dies
+		let lock: { release(): Promise<void> } | null = null;
+		try { lock = await (navigator as unknown as { wakeLock?: { request(t: string): Promise<{ release(): Promise<void> }> } }).wakeLock?.request("screen") ?? null; } catch { /* not allowed: fine */ }
 		try {
 			for (const f of todo) {
 				if (this.stopWriting) break;
@@ -459,9 +462,10 @@ export default class StoryCompanion extends Plugin {
 				: `All ${done} chapters are written. They're marked as AI drafts: read them and make them your own.`, 10000);
 		} catch (e) {
 			notice.hide();
-			new Notice(`Stopped after ${done} chapter${done === 1 ? "" : "s"}: ${(e as Error).message}`, 12000);
+			new Notice(`Writing stopped after ${done} chapter${done === 1 ? "" : "s"}, ${todo.length - done} still empty: ${(e as Error).message}\n\nNothing is lost. Run "Write all remaining empty chapters with AI" again to continue. (Tap to dismiss.)`, 0);
 		} finally {
 			this.writing = false;
+			void lock?.release().catch(() => undefined);
 		}
 	}
 
@@ -486,7 +490,7 @@ export default class StoryCompanion extends Plugin {
 		const words = this.settings.chapterWords || 2500;
 		const res = obj(await this.ai.json(P.writeChapterPrompt(words),
 			[contextBlock(ctx), previous, voice, `WRITE THE CHAPTER "${file.basename}".`].filter(Boolean).join("\n\n"),
-			{ maxTokens: Math.min(16000, Math.round(words * 2.4) + 1500), temperature: 0.8 }));
+			{ maxTokens: Math.min(16000, Math.round(words * 2.4) + 1500), temperature: 0.8, patient: true }));
 		const chapter = str(res.chapter).trim();
 		if (chapter.length < 200) throw new Error(`The draft of ${file.basename} came back empty. Please try again.`);
 		const summary = str(res.summary).trim();
