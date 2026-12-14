@@ -183,7 +183,7 @@ class Checker {
 			if (this.pending.some((p) => p.text === b.text)) continue;
 			const cached = this.host.cached(b.text);
 			if (cached) { this.place(b, cached); continue; }
-			if (b.text.trim().length < 3) continue;
+			if (b.text.trim().length < 20) continue;     // a short line ("Run!") rarely has an error: not worth a request
 			const p = { from: b.from, text: b.text };
 			this.pending.push(p);
 			this.running++;

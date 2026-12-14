@@ -93,6 +93,7 @@ export function planStoryPrompt(feedbackLang: string): string {
 - Fill the gaps the story needs (secondary characters, places, the order of events, how the middle works), but keep your additions simple and in the spirit of the author's idea. The author will change them.
 - Write the bible and plan in the same language the author used. Write "questions" and "ideas" in ${feedbackLang}.
 - The chapter plan says what happens; it does NOT contain prose. Each chapter has a clear purpose and moves the story or a character forward. Spread the main events so the middle doesn't sag, and put the climax near the end.
+- Every chapter must move the story forward with something new. Don't plan chapters that retell or "revisit" earlier events, and keep any epilogue to one or two short chapters at most. Give every chapter a DIFFERENT title: never reuse a title.
 - Use the requested number of chapters if given; otherwise choose what the story needs (usually 12 to 30 for a novel, fewer for a novella).
 
 Fields:
@@ -148,13 +149,13 @@ Return JSON: {"tagline":"...","blurb":"...","shortDescription":"...","storePage"
 }
 
 /** Whole-book review, one chapter at a time: contradictions with the bible/earlier chapters/plan, and passages worth rewriting. */
-export function bookChapterReviewPrompt(feedbackLang: string, reviewedBefore = false): string {
+export function bookChapterReviewPrompt(feedbackLang: string, reviewedBefore = false, wording = false): string {
 	return `${AUTHOR_RULES}
 
 You are reviewing ONE chapter of a book the author is writing, as part of a review of the whole book. You get the story overview, the story bible, summaries of the earlier chapters, this chapter's plan, and the chapter. Find real problems only, of three types:
 - "bible": the chapter contradicts the story bible or the overview (names, ages, appearance, relationships, places, world rules, timeline) or something established in an earlier chapter (what a character knows, who is where, injuries, objects, time passing).
 - "plan": the chapter leaves out a key event of its plan, or does something that clashes with the story's direction. Only when it clearly matters.
-- "writing": a passage that is unclear, clumsy, repetitive, wordy, or a stiff line of dialogue, and that a rewrite would clearly improve; also real spelling or grammar mistakes. ${reviewedBefore ? "This chapter was already reviewed and its fixes applied: only report real mistakes (spelling, grammar, confusing sentences), at most 2, and NO matters of taste." : "At most 4 of these per chapter, the most valuable ones."}
+- "writing": ${wording ? `a passage that is unclear, clumsy, repetitive, wordy, or a stiff line of dialogue, and that a rewrite would clearly improve; also real spelling or grammar mistakes. ${reviewedBefore ? "This chapter was already reviewed and its fixes applied: only report real mistakes (spelling, grammar, confusing sentences), at most 2, and NO matters of taste." : "At most 4 of these per chapter, the most valuable ones."}` : "ONLY real mistakes: spelling, grammar, a sentence repeated twice in a row, a leftover note to the author or an instruction in the text, a confusing sentence. At most 3. NO matters of taste and no rewrites for style."}
 Quotes must never overlap: pick one passage per spot (a sentence or a paragraph, not both).
 For each issue:
 - "quote": copied EXACTLY from the chapter (one sentence or a short paragraph, under 400 characters; the shortest text that shows the problem).
@@ -188,6 +189,7 @@ Return JSON: {"edits":[{"note":"...","quote":"...","replacement":"...","reason":
 export function bookOverviewPrompt(feedbackLang: string): string {
 	return `You are a story editor reading the plan and summaries of a whole book the author is writing. Write all notes in ${feedbackLang}.
 Give up to 8 notes about the book as a whole, the most useful first. Each has "area" (one of: Plot holes, Pacing, Characters, Loose ends, Plan vs written, Consistency, Ending, Structure) and "note": specific (name the chapters, e.g. "Chapters 7 to 9"), honest, and with something to try. Only real issues: don't pad the list, and never rewrite or add story yourself, just point out and suggest directions.
+If "MEASURED PROBLEMS" are given they were counted by software and are facts: mention the ones that matter (leaning on the same phrases, chapters that retell earlier ones, repeated titles) and suggest what to cut or vary.
 Chapters marked "(not written yet)" are only planned: judge the written ones, and say if the plan for the rest no longer fits what's written.
 
 Return JSON: {"notes":[{"area":"...","note":"..."}]}`;
@@ -224,7 +226,9 @@ export function writeChapterPrompt(words: number): string {
 - Write in the same language as the story notes and earlier chapters.
 - Show, don't tell: scenes with action, dialogue and sensory detail. Give each character the voice described in the bible. Vary sentence length. Avoid clichés, purple prose and stock phrases.
 - About ${words} words. Separate paragraphs with a blank line. Use the dialogue punctuation normal for the language. Scene breaks: a line with only "* * *".
-- No chapter title or number (the note already has one), no notes or comments: only the prose of the chapter.
+- No chapter title or number (the note already has one). The reply must contain ONLY the story's prose: never notes to the author, instructions, brackets, "e.g." examples or comments about the writing.
+- Don't fall into patterns. Vary sentence openings and rhythm. Don't restate a scene's emotional point in a closing reflection after it has already landed. Don't start many sentences with the same words (for example "I remembered", "I thought about"), and don't reuse a signature line from an earlier chapter: if a list of OVERUSED PHRASES is given, avoid every one of them.
+- Don't retell events the reader has already seen: move the story forward.
 
 Also write "summary": 3 to 5 sentences, in the same language, of what happens in the chapter and what changes, so later chapters stay consistent.
 

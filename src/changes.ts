@@ -187,3 +187,40 @@ export class QuestionsModal extends Modal {
 	}
 	onClose() { this.contentEl.empty(); }
 }
+
+export interface ReviewOptions { wording: boolean; again: boolean; }
+
+/** Before a whole-book review: what it will do and roughly what it costs, with the two options that change the cost. */
+export class ReviewModal extends Modal {
+	constructor(app: App, private info: { chapters: number; unchanged: number; tokensK: number }, private onStart: (o: ReviewOptions) => void) { super(app); }
+	onOpen() {
+		const { contentEl: el } = this;
+		this.modalEl.addClass("sc-dialog");
+		this.setTitle("Review the whole book");
+		el.addClass("sc-modal");
+		const o: ReviewOptions = { wording: false, again: false };
+		el.createEl("p", { text: `${this.info.chapters} written chapter${this.info.chapters === 1 ? "" : "s"} will be read against the story bible, the plan and the earlier ones. Free checks (repeated phrases, repeated titles, leftover notes) run too.` });
+		el.createEl("p", { cls: "sc-muted", text: `About ${this.info.tokensK.toLocaleString()}k tokens go to DeepSeek, most of it your story bible, which is billed at the much cheaper cached rate after the first request. ${this.info.unchanged ? `${this.info.unchanged} chapter${this.info.unchanged === 1 ? " is" : "s are"} unchanged since the last review and ${this.info.unchanged === 1 ? "is" : "are"} skipped (free).` : ""}` });
+		new Setting(el).setName("Also suggest better wording").setDesc("Off (cheapest, recommended): only contradictions with the bible and the plan, and real mistakes. On: also rewrites for style, which cost more and never run out.")
+			.addToggle((t) => t.onChange((x) => (o.wording = x)));
+		if (this.info.unchanged) new Setting(el).setName("Review unchanged chapters again").setDesc("Off: chapters you haven't edited since the last review are skipped.")
+			.addToggle((t) => t.onChange((x) => (o.again = x)));
+		new Setting(el).addButton((b) => b.setButtonText("Start the review").setCta().onClick(() => { this.close(); this.onStart(o); }))
+			.addButton((b) => b.setButtonText("Cancel").onClick(() => this.close()));
+	}
+	onClose() { this.contentEl.empty(); }
+}
+
+/** A plain yes/no with a short explanation. */
+export class ConfirmModal extends Modal {
+	private answered = false;
+	constructor(app: App, private title: string, private body: string, private yes: string, private onYes: () => void, private onNo: () => void = () => undefined) { super(app); }
+	onOpen() {
+		this.setTitle(this.title);
+		this.contentEl.addClass("sc-modal");
+		this.contentEl.createEl("p", { text: this.body });
+		new Setting(this.contentEl).addButton((b) => b.setButtonText(this.yes).setCta().onClick(() => { this.answered = true; this.close(); this.onYes(); }))
+			.addButton((b) => b.setButtonText("Cancel").onClick(() => this.close()));
+	}
+	onClose() { this.contentEl.empty(); if (!this.answered) this.onNo(); }
+}

@@ -88,3 +88,5 @@
   background: color-mix(in srgb, var(--color-orange) 12%, transparent); height: auto; overflow: visible; }
 .sc-ai-title { font-weight: 600; color: var(--color-orange); margin-bottom: 4px; }
 .sc-ai-text { line-height: 1.45; font-size: var(--font-ui-small); }
+
+.sc-hidden { display: none; }

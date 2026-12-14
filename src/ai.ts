@@ -11,7 +11,7 @@ class BadReply extends Error {}
 /** A hiccup that is worth trying again: no connection, a timeout, too many requests, a server error. */
 class Transient extends Error {}
 
-export interface Usage { requests: number; promptTokens: number; completionTokens: number; }
+export interface Usage { requests: number; promptTokens: number; completionTokens: number; cacheHitTokens?: number; }
 
 /** A small OpenAI-compatible chat client (DeepSeek by default). Uses Obsidian's requestUrl so it works on mobile too. */
 export class AiClient {
@@ -76,7 +76,7 @@ export class AiClient {
 		}
 		const data = obj(res.json as unknown);
 		const u = obj(data.usage);
-		if (data.usage) this.onUsage({ requests: 1, promptTokens: Number(u.prompt_tokens) || 0, completionTokens: Number(u.completion_tokens) || 0 });
+		if (data.usage) this.onUsage({ requests: 1, promptTokens: Number(u.prompt_tokens) || 0, completionTokens: Number(u.completion_tokens) || 0, cacheHitTokens: Number(u.prompt_cache_hit_tokens) || 0 });
 		const choice = obj(arr(data.choices)[0]);
 		const content = str(obj(choice.message).content);
 		this.lastReply = content;

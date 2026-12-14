@@ -4,6 +4,7 @@ import type StoryCompanion from "./main";
 import { LiveIssue, applyIssue, issuesOf, removeIssue, setActive } from "./live";
 import { findQuote } from "./text";
 import type { ChangeItem } from "./changes";
+import type { BookChecks } from "./bookcheck";
 
 export const PANEL_VIEW = "story-companion-panel";
 
@@ -16,6 +17,7 @@ export type PanelResult =
 	| { kind: "continuity"; file: TFile; issues: { quote: string; problem: string; source: string; suggestion: string }[] }
 	| { kind: "finish"; file: TFile; summary: string; conflicts: string[]; facts: { subject: string; kind: string; fact: string; isNew: boolean; added?: string }[] }
 	| { kind: "changes"; rootPath: string; instruction: string; title?: string; notes?: { area: string; note: string }[]; items: ChangeItem[]; failed: string[]; stamp: string; stopped: boolean }
+	| { kind: "bookcheck"; rootPath: string; checks: BookChecks; chapters: number }
 	| { kind: "ideas"; file: TFile | null; request: string; ideas: { title: string; idea: string; why: string }[] };
 
 const LABEL: Record<string, string> = { spelling: "Spelling", grammar: "Grammar", punctuation: "Punctuation", dialogue: "Dialogue", style: "Style" };
@@ -46,6 +48,7 @@ export class CompanionPanel extends ItemView {
 		act("link", "Check continuity", "check-continuity");
 		act("check-circle", "Finish chapter", "finish-chapter");
 		act("scan-search", "Review whole book", "review-book");
+		act("list-checks", "Free book checks", "book-checks");
 		act("pencil-line", "Ask AI to change", "change-story");
 		act("message-circle-question", "Answer questions", "answer-questions");
 		act("lightbulb", "Ideas", "brainstorm");
@@ -204,6 +207,9 @@ export class CompanionPanel extends ItemView {
 			case "changes":
 				this.renderChanges(box, r, title);
 				break;
+			case "bookcheck":
+				this.renderBookCheck(box, r, title);
+				break;
 			case "ideas": {
 				title("Ideas");
 				if (r.request) box.createDiv({ cls: "sc-muted", text: r.request });
@@ -219,6 +225,46 @@ export class CompanionPanel extends ItemView {
 				}
 				break;
 			}
+		}
+	}
+
+	private renderBookCheck(box: HTMLElement, r: Extract<PanelResult, { kind: "bookcheck" }>, title: (t: string) => void) {
+		const c = r.checks;
+		title("Book checks (free)");
+		box.createDiv({ cls: "sc-muted", text: `${r.chapters} written chapters, ${c.words.toLocaleString()} words. Counted on this device: nothing was sent to the AI.` });
+		box.createDiv({ cls: "sc-sub", text: `Leftover notes in the text (${c.notes.length})` });
+		if (!c.notes.length) box.createDiv({ cls: "sc-muted", text: "None found." });
+		for (const n of c.notes) {
+			const item = box.createDiv({ cls: "sc-item sc-warn" });
+			item.createSpan({ cls: "sc-badge", text: `${n.chapter}: ${n.why}` });
+			item.createDiv({ cls: "sc-quote", text: n.full });
+			const row = item.createDiv({ cls: "sc-buttons" });
+			this.button(row, "Remove it", true, async () => {
+				if (await this.plugin.removeStray(r.rootPath, n.path, n.full)) { item.addClass("sc-done"); row.empty(); row.createSpan({ cls: "sc-muted", text: "Removed (the original is in Backups)" }); }
+				else new Notice("Couldn't find that text anymore.");
+			});
+			const f = this.app.vault.getAbstractFileByPath(n.path);
+			if (f instanceof TFile) this.button(row, "Show", false, () => this.reveal(f, n.full.slice(0, 80)));
+		}
+		box.createDiv({ cls: "sc-sub", text: `Chapter titles used twice (${c.duplicateTitles.length})` });
+		if (!c.duplicateTitles.length) box.createDiv({ cls: "sc-muted", text: "Every title is different." });
+		for (const d of c.duplicateTitles) box.createDiv({ cls: "sc-item", text: `"${d.title}": ${d.names.join(", ")}` });
+		box.createDiv({ cls: "sc-sub", text: `Phrases the book leans on (${c.repeats.length})` });
+		if (!c.repeats.length) box.createDiv({ cls: "sc-muted", text: "No phrase is repeated unusually often." });
+		for (const p of c.repeats) {
+			const item = box.createDiv({ cls: "sc-item" });
+			item.createSpan({ cls: "sc-badge", text: `×${p.count} in ${p.chapters} chapters` });
+			item.createDiv({ cls: "sc-rewrite", text: `"${p.phrase}"` });
+		}
+		if (c.openers.length) {
+			box.createDiv({ cls: "sc-sub", text: "Sentences starting the same way" });
+			for (const p of c.openers) box.createDiv({ cls: "sc-item", text: `"${p.phrase} …" ×${p.count} in ${p.chapters} chapters` });
+		}
+		if (c.repeats.length) {
+			const row = box.createDiv({ cls: "sc-buttons" });
+			this.button(row, "Ask the AI to vary these…", true, () => {
+				this.plugin.changeDialog(`These phrases are used too often in the book: ${c.repeats.slice(0, 12).map((p) => `"${p.phrase}" (${p.count} times)`).join("; ")}. Where a chapter uses one of them, rewrite most occurrences with different wording or cut the repeated reflection, keeping the meaning, the voice and the facts. Keep at most one or two uses of each in the whole book.`, "chapters");
+			});
 		}
 	}
 

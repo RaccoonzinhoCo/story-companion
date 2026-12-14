@@ -15,6 +15,7 @@ export interface Settings {
 	usage: Usage;
 	tutorialShown: boolean;
 	chapterWords: number;       // length of chapters the AI drafts
+	reviewHash: Record<string, string>;     // per chapter: a fingerprint of the text at its last book review (unchanged chapters are skipped)
 	reviewLog: Record<string, string[]>;   // per chapter: passages a book review already changed or that the author skipped
 }
 
@@ -31,6 +32,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	usage: { requests: 0, promptTokens: 0, completionTokens: 0 },
 	tutorialShown: false,
 	chapterWords: 2500,
+	reviewHash: {},
 	reviewLog: {},
 };
 
@@ -83,9 +85,10 @@ export class SettingsTab extends PluginSettingTab {
 
 		new Setting(el).setName("Usage").setHeading();
 		const u = s.usage;
-		new Setting(el).setName(`${u.requests} requests, ${(u.promptTokens / 1000).toFixed(0)}k tokens in, ${(u.completionTokens / 1000).toFixed(0)}k out`)
-			.setDesc("Counted on this device. Check the exact cost on platform.deepseek.com.")
-			.addButton((b) => b.setButtonText("Reset").onClick(() => { s.usage = { requests: 0, promptTokens: 0, completionTokens: 0 }; save(); this.display(); }));
+		const hit = u.promptTokens > 0 ? Math.round(100 * (u.cacheHitTokens ?? 0) / u.promptTokens) : 0;
+		new Setting(el).setName(`${u.requests} requests, ${(u.promptTokens / 1000).toFixed(0)}k tokens in (${hit}% served from DeepSeek's cheaper cache), ${(u.completionTokens / 1000).toFixed(0)}k out`)
+			.setDesc("Counted on this device. Check the exact cost on platform.deepseek.com. Repeated context (your story bible) costs much less when the cache is used: running big jobs in one go helps.")
+			.addButton((b) => b.setButtonText("Reset").onClick(() => { s.usage = { requests: 0, promptTokens: 0, completionTokens: 0, cacheHitTokens: 0 }; save(); this.display(); }));
 		new Setting(el).setName("Support Story Companion").setDesc("Free plugin. Optional tip, never required.")
 			.addButton((b) => b.setButtonText("Ko-fi").onClick(() => window.open("https://ko-fi.com/raccoonzinho")));
 	}

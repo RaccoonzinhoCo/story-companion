@@ -10,7 +10,8 @@ import { PlacedIssue, RawIssue, arr, cut, findQuote, dropConflicting, hash, obj,
 import { addFact, appendToStory, bibleNames, chapterFiles, contextBlock, storyContext, storyRoot, writeStory } from "./story";
 import { CoverModal, ExportModal, PUBLISH, excerpt, marketingNote, saveStoryMeta, storyMeta, writeText } from "./publish";
 import { TUTORIAL, TUTORIAL_NAME } from "./tutorial";
-import { ChangeItem, ChangeModal, ChangeRequest, Question, QuestionsModal, Scope, applyChanges, filesForScope, stamp } from "./changes";
+import { ChangeItem, ChangeModal, ChangeRequest, ConfirmModal, Question, QuestionsModal, ReviewModal, ReviewOptions, Scope, applyChanges, filesForScope, stamp } from "./changes";
+import { ChapterText, BookChecks, checkBook, overused, scrubNotes, strayNotes } from "./bookcheck";
 
 export default class StoryCompanion extends Plugin {
 	settings!: Settings;
@@ -60,7 +61,8 @@ export default class StoryCompanion extends Plugin {
 		this.addCommand({ id: "marketing-pack", name: "Create the marketing pack", callback: () => this.withStory((root) => this.marketing(root)) });
 		this.addCommand({ id: "write-chapter-ai", name: "Write this chapter with AI (empty chapters only)", callback: () => this.writeThisChapter() });
 		this.addCommand({ id: "write-all-ai", name: "Write all remaining empty chapters with AI", callback: () => this.withStory((root) => void this.writeRemaining(root)) });
-		this.addCommand({ id: "review-book", name: "Review the whole book (what is written so far)", callback: () => this.withStory((root) => void this.reviewBook(root)) });
+		this.addCommand({ id: "review-book", name: "Review the whole book (what is written so far)", callback: () => this.withStory((root) => this.reviewBook(root)) });
+		this.addCommand({ id: "book-checks", name: "Check the book for repeated phrases, repeated titles and leftover notes (free)", callback: () => this.withStory((root) => void this.bookChecks(root)) });
 		this.addCommand({ id: "change-story", name: "Ask the AI to change the story (chapters, whole book or bible)", callback: () => this.changeDialog() });
 		this.addCommand({ id: "answer-questions", name: "Answer the story's open questions", callback: () => this.withStory((root) => void this.answerQuestions(root)) });
 		this.addCommand({ id: "open-tutorial", name: "Open the tutorial", callback: () => this.openTutorial() });
@@ -82,7 +84,7 @@ export default class StoryCompanion extends Plugin {
 
 	private addUsage(u: Usage) {
 		const s = this.settings.usage;
-		s.requests += u.requests; s.promptTokens += u.promptTokens; s.completionTokens += u.completionTokens;
+		s.requests += u.requests; s.promptTokens += u.promptTokens; s.completionTokens += u.completionTokens; s.cacheHitTokens = (s.cacheHitTokens ?? 0) + (u.cacheHitTokens ?? 0);
 		this.saveSoon();
 	}
 
@@ -221,7 +223,7 @@ export default class StoryCompanion extends Plugin {
 					`PASSAGE TO IMPROVE:\n${text}`,
 					`TEXT AFTER (context only):\n${after}`].filter(Boolean).join("\n\n"),
 				{ maxTokens: Math.min(8000, 1500 + Math.ceil(text.length / 2) * 3), temperature: 0.6 }));
-			const options = objs(res.options).filter((o) => str(o.text)).map((o) => ({ label: str(o.label), text: str(o.text), why: str(o.why) }));
+			const options = objs(res.options).map((o) => ({ label: str(o.label), text: strayNotes(text).length ? str(o.text) : scrubNotes(str(o.text)).text, why: str(o.why) })).filter((o) => o.text.trim());
 			return { kind: "improve", file, original: text, from, feedback: str(res.feedback), options };
 		});
 	}
@@ -345,7 +347,9 @@ export default class StoryCompanion extends Plugin {
 							`${instruction}\n\n${ctx}\n\nTHE NOTE TO EDIT: "${rel}"\n${cut(text, 60000)}`,
 							{ maxTokens: Math.min(16000, Math.round(text.length / 2) + 1500), temperature: 0.3 }));
 						for (const e of objs(res.edits)) {
-							const quote = str(e.quote), replacement = str(e.replacement);
+							const quote = str(e.quote);
+							let replacement = str(e.replacement);
+							if (strayNotes(quote).length === 0) replacement = scrubNotes(replacement).text;      // never paste a note to the author into the book
 							if (!quote.trim() || quote === replacement || !findQuote(text, quote)) continue;
 							found[i].push({ path: f.path, name: f.basename, quote, replacement, reason: str(e.reason) });
 						}
@@ -373,13 +377,49 @@ export default class StoryCompanion extends Plugin {
 		}
 	}
 
-	/** Read every written chapter against the bible and the plan, then list what doesn't match or could be written better. */
-	private async reviewBook(root: TFolder) {
+	/** The written chapters as plain prose, with their titles (for the free checks and the review). */
+	private async chapterTexts(root: TFolder): Promise<(ChapterText & { file: TFile; raw: string })[]> {
+		const out: (ChapterText & { file: TFile; raw: string })[] = [];
+		for (const f of chapterFiles(this.app, root)) {
+			const raw = await this.app.vault.read(f);
+			const text = proseOnly(raw);
+			if (text.trim().length < 200) continue;
+			const title = /^#\s+(.+)$/m.exec(raw)?.[1]?.trim() ?? f.basename.replace(/^\d+\s*/, "");
+			out.push({ name: f.basename, title, text, path: f.path, file: f, raw });
+		}
+		return out;
+	}
+
+	/** Free checks, no AI: leftover notes, phrases the book leans on, repeated chapter titles. */
+	private async bookChecks(root: TFolder) {
+		const chapters = await this.chapterTexts(root);
+		if (!chapters.length) { new Notice("There are no written chapters to check yet."); return; }
+		const panel = await this.openPanel();
+		panel.show({ kind: "bookcheck", rootPath: root.path, checks: checkBook(chapters), chapters: chapters.length });
+	}
+
+	/** Remove a leftover note from a chapter (the original is backed up first). */
+	async removeStray(rootPath: string, path: string, full: string): Promise<boolean> {
+		const res = await this.applyChangeItems(rootPath, [{ path, name: path, quote: full, replacement: "", reason: "" }], stamp());
+		return res.done > 0;
+	}
+
+	private reviewBook(root: TFolder) {
 		if (!this.ai.ready) { new Notice("Add your DeepSeek API key in Settings → Story Companion first."); return; }
 		if (this.changing || this.writing) { new Notice("The AI is already busy with another request."); return; }
-		const written: TFile[] = [];
-		for (const f of chapterFiles(this.app, root)) if (proseOnly(await this.app.vault.read(f)).trim().length > 200) written.push(f);
-		if (!written.length) { new Notice("There are no written chapters to review yet."); return; }
+		void (async () => {
+			const all = await this.chapterTexts(root);
+			if (!all.length) { new Notice("There are no written chapters to review yet."); return; }
+			const unchanged = all.filter((c) => this.settings.reviewHash[c.path ?? ""] === hash(c.raw)).length;
+			const tokensK = Math.round(all.reduce((n, c) => n + c.text.length / 3.5 + 4000, 0) / 1000);
+			new ReviewModal(this.app, { chapters: all.length, unchanged, tokensK }, (o) => void this.runBookReview(root, all, o)).open();
+		})();
+	}
+
+	/** Read every written chapter against the bible and the plan, then list what doesn't match (and optionally what could be written better). */
+	private async runBookReview(root: TFolder, all: (ChapterText & { file: TFile; raw: string })[], opt: ReviewOptions) {
+		const skipped = opt.again ? [] : all.filter((c) => this.settings.reviewHash[c.path ?? ""] === hash(c.raw));
+		const written = all.filter((c) => !skipped.includes(c));
 		this.changing = true; this.stopChanging = false;
 		const panel = await this.openPanel();
 		panel.show({ kind: "loading", title: `Reviewing ${written.length} chapter${written.length === 1 ? "" : "s"}…` });
@@ -395,27 +435,32 @@ export default class StoryCompanion extends Plugin {
 		const failed: string[] = [];
 		try {
 			const lang = this.settings.feedbackLanguage;
+			const checks = checkBook(all);                      // free: measured on the whole book
 			let next = 0;
 			const worker = async () => {
 				for (;;) {
 					const i = next++;
 					if (i >= written.length || this.stopChanging) return;
-					const f = written[i];
+					const c = written[i];
+					const f = c.file;
 					try {
-						const text = await this.app.vault.read(f);
+						const text = c.raw;
 						const ctx = contextBlock(await storyContext(this.app, root, f, text));
-						const prose = proseOnly(text);
 						const log = this.settings.reviewLog[f.path] ?? [];
 						const handled = log.length ? `\n\nALREADY HANDLED IN EARLIER REVIEWS (the author applied or declined these; don't raise them again, and don't suggest further changes to them):\n${log.slice(-25).map((x) => `- "${x.slice(0, 120)}"`).join("\n")}` : "";
-						const res = obj(await this.ai.json(P.bookChapterReviewPrompt(lang, log.length > 0), `${ctx}${handled}\n\nCHAPTER "${f.basename}":\n${cut(prose, 60000)}`,
-							{ maxTokens: 6000, temperature: 0.2, patient: true }));
+						const res = obj(await this.ai.json(P.bookChapterReviewPrompt(lang, log.length > 0, opt.wording), `${ctx}${handled}\n\nCHAPTER "${f.basename}":\n${cut(c.text, 60000)}`,
+							{ maxTokens: opt.wording ? 6000 : 3500, temperature: 0.2, patient: true }));
 						for (const e of objs(res.issues)) {
-							const quote = str(e.quote), del = e.delete === true, suggestion = del ? "" : str(e.suggestion);
+							const quote = str(e.quote), del = e.delete === true;
+							let suggestion = del ? "" : str(e.suggestion);
 							if (!quote.trim() || quote === suggestion || !findQuote(text, quote)) continue;
+							if (!opt.wording && str(e.type) === "writing" && !suggestion.trim() && !del) continue;
+							if (strayNotes(quote).length === 0) suggestion = scrubNotes(suggestion).text;       // never paste a note to the author into the book
 							const q = quote.trim();
 							if (log.some((x) => x.includes(q) || (x.length >= 30 && q.includes(x)))) continue;     // already handled
 							found[i].push({ path: f.path, name: f.basename, quote, replacement: suggestion, reason: str(e.problem), kind: str(e.type, "writing"), manual: !del && !suggestion.trim() });
 						}
+						this.settings.reviewHash[f.path] = hash(c.raw);
 					} catch (e) {
 						const msg = (e as Error).message;
 						failed.push(`${f.basename}: ${msg}`);
@@ -424,19 +469,26 @@ export default class StoryCompanion extends Plugin {
 					done++; progress();
 				}
 			};
+			// the first request alone: it makes DeepSeek cache the story bible, so the others read it at the cheaper cached rate
+			if (written.length) await worker();
 			await Promise.all([worker(), worker(), worker()]);
 			let notes: { area: string; note: string }[] = [];
-			if (!this.stopChanging || done === written.length) {
+			const measured = measuredText(checks);
+			if (measured) notes.push({ area: "Counted (free)", note: measured });
+			if (written.length && (!this.stopChanging || done === written.length)) {       // nothing new to read = no big-picture request either
 				try {
 					const ctx = await storyContext(this.app, root, null);
-					const all = chapterFiles(this.app, root);
-					const summaries = all.map((f) => `${f.basename}: ${str(obj(this.app.metadataCache.getFileCache(f)?.frontmatter).summary) || (written.includes(f) ? "(written, no summary yet)" : "(not written yet)")}`).join("\n");
-					const res = obj(await this.ai.json(P.bookOverviewPrompt(lang), `STORY OVERVIEW:\n${ctx.overview}\n\nSTORY BIBLE:\n${ctx.bible}\n\nCHAPTERS:\n${cut(summaries, 30000)}`, { maxTokens: 3000, temperature: 0.3, patient: true }));
-					notes = objs(res.notes).map((n) => ({ area: str(n.area), note: str(n.note) })).filter((n) => n.note);
+					const chapters = chapterFiles(this.app, root);
+					const summaries = chapters.map((f) => `${f.basename}: ${str(obj(this.app.metadataCache.getFileCache(f)?.frontmatter).summary) || (all.some((c) => c.file === f) ? "(written, no summary yet)" : "(not written yet)")}`).join("\n");
+					const res = obj(await this.ai.json(P.bookOverviewPrompt(lang), `STORY OVERVIEW:\n${ctx.overview}\n\nSTORY BIBLE:\n${ctx.bible}\n\nCHAPTERS:\n${cut(summaries, 30000)}${measured ? `\n\nMEASURED PROBLEMS:\n${measured}` : ""}`, { maxTokens: 3000, temperature: 0.3, patient: true }));
+					notes = notes.concat(objs(res.notes).map((n) => ({ area: str(n.area), note: str(n.note) })).filter((n) => n.note));
 				} catch (e) { failed.push(`Big-picture notes: ${(e as Error).message}`); }
 			}
-			panel.show({ kind: "changes", rootPath: root.path, title: `Book review (${found.flat().length} passages)`, notes, instruction: `${done} of ${written.length} written chapters reviewed against the story bible and the plan.`,
-				items: found.flat(), failed, stamp: stamp(), stopped: this.stopChanging });
+			this.saveSoon();
+			const items = found.flat();
+			panel.show({ kind: "changes", rootPath: root.path, title: `Book review (${items.length} passages)`, notes,
+				instruction: `${done} of ${written.length} chapters reviewed${skipped.length ? `; ${skipped.length} unchanged since the last review skipped (free)` : ""}. ${opt.wording ? "With wording suggestions." : "Contradictions and real mistakes only."}`,
+				items, failed, stamp: stamp(), stopped: this.stopChanging });
 		} catch (e) {
 			panel.show({ kind: "error", title: "Book review", message: (e as Error).message });
 		} finally {
@@ -457,7 +509,7 @@ export default class StoryCompanion extends Plugin {
 			`${ctx}\n\nPROBLEM FOUND: ${item.reason}\n\nCHAPTER "${file.basename}":\n${cut(proseOnly(text), 40000)}\n\nPASSAGE TO FIX (exactly this text):\n${item.quote}`,
 			{ maxTokens: 3000, temperature: 0.3, patient: true }));
 		const del = res.delete === true;
-		const rep = del ? "" : str(res.replacement);
+		const rep = del ? "" : (strayNotes(item.quote).length ? str(res.replacement) : scrubNotes(str(res.replacement)).text);
 		if (!del && !rep.trim()) throw new Error("The AI came back without a fix. Please try again.");
 		item.replacement = rep;
 		item.manual = false;
@@ -563,6 +615,10 @@ export default class StoryCompanion extends Plugin {
 		const todo: TFile[] = [];
 		for (const f of chapterFiles(this.app, root)) if (!proseOnly(await this.app.vault.read(f)).trim()) todo.push(f);
 		if (!todo.length) { new Notice("Every chapter already has text. Nothing to write."); return; }
+		const go = await new Promise<boolean>((resolve) => {
+			new ConfirmModal(this.app, "Write all remaining chapters", `${todo.length} empty chapter${todo.length === 1 ? "" : "s"} will be drafted one after another (about ${this.settings.chapterWords} words each). It takes a few minutes per chapter and uses your DeepSeek balance; you can stop at any time and continue later.`, "Start writing", () => resolve(true), () => resolve(false)).open();
+		});
+		if (!go) return;
 		this.writing = true;
 		this.stopWriting = false;
 		const notice = new Notice("", 0);
@@ -616,11 +672,18 @@ export default class StoryCompanion extends Plugin {
 			const p = proseOnly(await this.app.vault.read(f)).trim();
 			if (p.length > 800) { voice = `A SAMPLE OF THE AUTHOR'S OWN WRITING (match this voice):\n${p.slice(0, 2500)}`; break; }
 		}
+		let avoid = "";
+		const written = (await this.chapterTexts(root)).filter((c) => c.file.path !== file.path);
+		if (written.length >= 4) {
+			const chk = checkBook(written);
+			const list = [...overused(chk, 10), ...chk.openers.slice(0, 4).map((o) => `${o.phrase} …`)];
+			if (list.length) avoid = `OVERUSED PHRASES AND SENTENCE OPENERS IN THE BOOK SO FAR (do not use any of them in this chapter):\n${list.map((x) => `- "${x}"`).join("\n")}`;
+		}
 		const words = this.settings.chapterWords || 2500;
 		const res = obj(await this.ai.json(P.writeChapterPrompt(words),
-			[contextBlock(ctx), previous, voice, `WRITE THE CHAPTER "${file.basename}".`].filter(Boolean).join("\n\n"),
+			[contextBlock(ctx), previous, voice, avoid, `WRITE THE CHAPTER "${file.basename}".`].filter(Boolean).join("\n\n"),
 			{ maxTokens: Math.min(16000, Math.round(words * 2.4) + 1500), temperature: 0.8, patient: true }));
-		const chapter = str(res.chapter).trim();
+		const chapter = scrubNotes(str(res.chapter).trim()).text;
 		if (chapter.length < 200) throw new Error(`The draft of ${file.basename} came back empty. Please try again.`);
 		const summary = str(res.summary).trim();
 		let wrote = false;
@@ -734,4 +797,14 @@ export default class StoryCompanion extends Plugin {
 			}
 		})()).open();
 	}
+}
+
+/** The measured problems of a book as a short text. */
+export function measuredText(c: BookChecks): string {
+	const lines: string[] = [];
+	if (c.notes.length) lines.push(`Leftover notes to the author in the text: ${c.notes.map((n) => `${n.chapter}: "${n.line.slice(0, 80)}"`).join("; ")}.`);
+	if (c.duplicateTitles.length) lines.push(`Chapter titles used more than once: ${c.duplicateTitles.map((d) => `"${d.title}" (${d.names.join(", ")})`).join("; ")}.`);
+	if (c.repeats.length) lines.push(`Phrases the book leans on: ${c.repeats.slice(0, 8).map((r) => `"${r.phrase}" ×${r.count} in ${r.chapters} chapters`).join("; ")}.`);
+	if (c.openers.length) lines.push(`Sentences that start the same way: ${c.openers.slice(0, 5).map((r) => `"${r.phrase}…" ×${r.count}`).join("; ")}.`);
+	return lines.join("\n");
 }

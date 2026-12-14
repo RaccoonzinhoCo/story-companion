@@ -3,6 +3,7 @@ import { Book, BookMeta, parseChapter, wordCount } from "./book";
 import { TRIMS, buildDocx, buildEpub, buildPdf } from "./export";
 import { CoverOptions, PALETTES, TEMPLATES, drawFront, drawWrap, wrapSize } from "./cover";
 import { chapterFiles } from "./story";
+import { checkBook } from "./bookcheck";
 import { obj, safeFileName, str, strs } from "./text";
 
 export const PUBLISH = "Publish";
@@ -125,8 +126,26 @@ export class ExportModal extends Modal {
 		new Setting(el).setName("DOCX (Word, editors, KDP)").addToggle((t) => t.setValue(v.docx).onChange((x) => (v.docx = x)));
 		new Setting(el).setName("Only chapters marked \"written\"").setDesc("\"Finish chapter\" marks a chapter as written. Off = every chapter that has text.")
 			.addToggle((t) => t.setValue(v.onlyWritten).onChange((x) => (v.onlyWritten = x)));
+		const warn = el.createDiv({ cls: "sc-ai-warning sc-hidden sc-precheck" });
+		let warned = false;
 		new Setting(el).addButton((b) => b.setButtonText("Export").setCta().onClick(() => void (async () => {
 			if (!v.author.trim()) { new Notice("Add the author name first."); return; }
+			if (!warned) {                                  // a last look for leftover notes and repeated titles (free, on this device)
+				const { book } = await collectBook(this.app, this.root, { title: v.title, subtitle: "", author: v.author, language: v.language, dedication: "", copyright: "" }, v.onlyWritten);
+				const chk = checkBook(book.chapters.map((c) => ({ name: c.title, title: c.title, text: c.blocks.filter((x) => x.type === "p").map((x) => (x.type === "p" ? x.runs.map((r) => r.text).join("") : "")).join("\n\n") })));
+				if (chk.notes.length || chk.duplicateTitles.length) {
+					warned = true;
+					warn.empty();
+					warn.removeClass("sc-hidden");
+					warn.createDiv({ cls: "sc-ai-title", text: "Check these before exporting" });
+					for (const n of chk.notes) warn.createDiv({ cls: "sc-ai-text", text: `Leftover note in "${n.chapter}": "${n.line.slice(0, 120)}"` });
+					for (const d of chk.duplicateTitles) warn.createDiv({ cls: "sc-ai-text", text: `The title "${d.title}" is used ${d.names.length} times.` });
+					warn.createDiv({ cls: "sc-ai-text", text: "Use \"Free book checks\" in the panel to find and remove them, or export anyway." });
+					b.setButtonText("Export anyway");
+					warn.scrollIntoView({ block: "center" });
+					return;
+				}
+			}
 			b.setDisabled(true).setButtonText("Exporting…");
 			try { this.done(await this.run(v)); } catch (e) { new Notice(`Export failed: ${(e as Error).message}`, 10000); b.setDisabled(false).setButtonText("Export"); }
 		})()));
