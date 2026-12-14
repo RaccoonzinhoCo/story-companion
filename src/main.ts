@@ -6,10 +6,11 @@ import { LiveHost, checkerOf, liveExtension } from "./live";
 import { CompanionPanel, PANEL_VIEW, PanelResult, editorView } from "./panel";
 import { BrainstormModal, NewStoryModal } from "./modals";
 import * as P from "./prompts";
-import { PlacedIssue, RawIssue, arr, dropConflicting, hash, obj, objs, placeIssues, proseBlocks, proseOnly, str, strs } from "./text";
+import { PlacedIssue, RawIssue, arr, cut, findQuote, dropConflicting, hash, obj, objs, placeIssues, proseBlocks, proseOnly, str, strs } from "./text";
 import { addFact, appendToStory, bibleNames, chapterFiles, contextBlock, storyContext, storyRoot, writeStory } from "./story";
 import { CoverModal, ExportModal, PUBLISH, excerpt, marketingNote, saveStoryMeta, storyMeta, writeText } from "./publish";
 import { TUTORIAL, TUTORIAL_NAME } from "./tutorial";
+import { ChangeItem, ChangeModal, ChangeRequest, Question, QuestionsModal, Scope, applyChanges, filesForScope, stamp } from "./changes";
 
 export default class StoryCompanion extends Plugin {
 	settings!: Settings;
@@ -59,6 +60,8 @@ export default class StoryCompanion extends Plugin {
 		this.addCommand({ id: "marketing-pack", name: "Create the marketing pack", callback: () => this.withStory((root) => this.marketing(root)) });
 		this.addCommand({ id: "write-chapter-ai", name: "Write this chapter with AI (empty chapters only)", callback: () => this.writeThisChapter() });
 		this.addCommand({ id: "write-all-ai", name: "Write all remaining empty chapters with AI", callback: () => this.withStory((root) => void this.writeRemaining(root)) });
+		this.addCommand({ id: "change-story", name: "Ask the AI to change the story (chapters, whole book or bible)", callback: () => this.changeDialog() });
+		this.addCommand({ id: "answer-questions", name: "Answer the story's open questions", callback: () => this.withStory((root) => void this.answerQuestions(root)) });
 		this.addCommand({ id: "open-tutorial", name: "Open the tutorial", callback: () => this.openTutorial() });
 		this.addCommand({ id: "toggle-live", name: "Turn checking while I write on or off", callback: async () => {
 			this.settings.liveCheck = !this.settings.liveCheck;
@@ -272,6 +275,137 @@ export default class StoryCompanion extends Plugin {
 			const facts = objs(res.facts).filter((f) => str(f.subject) && str(f.fact)).map((f) => ({ subject: str(f.subject), kind: str(f.kind, "world"), fact: str(f.fact), isNew: !!f.isNew }));
 			return { kind: "finish", file, summary, conflicts, facts: dropConflicting(facts, conflicts) };
 		});
+	}
+
+	// ---------- changes the author asks the AI for ----------
+
+	private changing = false;
+	private stopChanging = false;
+
+	/** The suggestions currently shown in the panel (a review or a continuity check), as text for the AI. */
+	private panelSuggestions(): { text: string; label: string; file: TFile } | null {
+		const r = this.panel()?.result;
+		if (!r) return null;
+		if (r.kind === "review") {
+			const text = [...r.notes.map((n) => `- ${n.area}: ${n.note}`),
+				...r.passages.map((p) => `- Passage: "${p.quote}"\n  Problem: ${p.problem}\n  Suggested: "${p.suggestion}"`)].join("\n");
+			return text ? { text, label: `The review of ${r.file.basename}`, file: r.file } : null;
+		}
+		if (r.kind === "continuity" && r.issues.length) {
+			const text = r.issues.map((i) => `- Passage: "${i.quote}"\n  Problem: ${i.problem} (${i.source})\n  Suggested: ${i.suggestion ? `"${i.suggestion}"` : "(the author must decide)"}`).join("\n");
+			return { text, label: `The continuity check of ${r.file.basename}`, file: r.file };
+		}
+		return null;
+	}
+
+	changeDialog(preset = "", presetScope?: Scope) {
+		this.withStory((root) => {
+			const current = this.lastMarkdownView()?.file ?? null;
+			const sug = this.panelSuggestions();
+			const inStory = !!current && current.path.startsWith(root.path + "/");
+			new ChangeModal(this.app, { hasChapter: inStory, suggestionsLabel: sug?.label ?? null, preset, presetScope: presetScope ?? (sug && inStory ? "chapter" : undefined) },
+				(req) => void this.changeStory(root, req, inStory ? current : sug?.file ?? null, sug?.text ?? "")).open();
+		});
+	}
+
+	/** Ask the AI for edits across notes, then show them for review (or apply them right away, with backups). */
+	private async changeStory(root: TFolder, req: ChangeRequest, current: TFile | null, suggestions: string) {
+		if (!this.ai.ready) { new Notice("Add your DeepSeek API key in Settings → Story Companion first."); return; }
+		if (this.changing || this.writing) { new Notice("The AI is already busy with another request."); return; }
+		const files = await filesForScope(this.app, root, req.scope, current);
+		if (!files.length) { new Notice("There is nothing to change in that selection."); return; }
+		this.changing = true; this.stopChanging = false;
+		const panel = await this.openPanel();
+		panel.show({ kind: "loading", title: "Finding the changes…" });
+		let done = 0;
+		const notice = new Notice("", 0);
+		const progress = () => notice.setMessage(createFragment((d) => {
+			d.createDiv({ text: `Looking through ${files.length} note${files.length === 1 ? "" : "s"}… ${done} done` });
+			const b = d.createEl("button", { text: "Stop", cls: "mod-warning" });
+			b.addEventListener("click", (ev) => { ev.stopPropagation(); this.stopChanging = true; b.setText("Stopping…"); b.disabled = true; });
+		}));
+		progress();
+		const found: ChangeItem[][] = files.map(() => []);
+		const failed: string[] = [];
+		try {
+			const ctx = contextBlock(await storyContext(this.app, root, null));
+			const instruction = [req.instruction && `THE AUTHOR'S INSTRUCTION:\n${req.instruction}`,
+				req.useSuggestions && suggestions && `SUGGESTIONS TO APPLY (the author asks you to apply these where they concern this note):\n${suggestions}`].filter(Boolean).join("\n\n");
+			let next = 0;
+			const worker = async () => {
+				for (;;) {
+					const i = next++;
+					if (i >= files.length || this.stopChanging) return;
+					const f = files[i];
+					try {
+						const text = await this.app.vault.read(f);
+						const rel = f.path.startsWith(root.path + "/") ? f.path.slice(root.path.length + 1) : f.path;
+						const res = obj(await this.ai.json(P.editNotePrompt(this.settings.feedbackLanguage),
+							`${instruction}\n\n${ctx}\n\nTHE NOTE TO EDIT: "${rel}"\n${cut(text, 60000)}`,
+							{ maxTokens: Math.min(16000, Math.round(text.length / 2) + 1500), temperature: 0.3 }));
+						for (const e of objs(res.edits)) {
+							const quote = str(e.quote), replacement = str(e.replacement);
+							if (!quote.trim() || quote === replacement || !findQuote(text, quote)) continue;
+							found[i].push({ path: f.path, name: f.basename, quote, replacement, reason: str(e.reason) });
+						}
+					} catch (e) {
+						const msg = (e as Error).message;
+						failed.push(`${f.basename}: ${msg}`);
+						if (/API key|balance/i.test(msg)) this.stopChanging = true;
+					}
+					done++; progress();
+				}
+			};
+			await Promise.all([worker(), worker(), worker()]);
+			const items = found.flat();
+			const st = stamp();
+			if (req.auto && items.length) {
+				const r = await applyChanges(this.app, root, items, st);
+				new Notice(`${r.done} change${r.done === 1 ? "" : "s"} applied.${r.missing ? ` ${r.missing} couldn't be placed.` : ""} Originals are in "${root.name}/Backups/${st}".`, 10000);
+			}
+			panel.show({ kind: "changes", rootPath: root.path, instruction: req.instruction || "Apply the suggestions", items, failed, stamp: st, stopped: this.stopChanging });
+		} catch (e) {
+			panel.show({ kind: "error", title: "Changes", message: (e as Error).message });
+		} finally {
+			notice.hide();
+			this.changing = false;
+		}
+	}
+
+	async applyChangeItems(rootPath: string, items: ChangeItem[], st: string): Promise<{ done: number; missing: number }> {
+		const root = this.app.vault.getAbstractFileByPath(rootPath);
+		if (!(root instanceof TFolder)) throw new Error("The story folder is gone.");
+		return applyChanges(this.app, root, items, st);
+	}
+
+	// ---------- open questions ----------
+
+	private async answerQuestions(root: TFolder) {
+		const story = this.app.vault.getAbstractFileByPath(`${root.path}/Story.md`);
+		if (!(story instanceof TFile)) { new Notice("This story has no Story.md note."); return; }
+		if (!this.ai.ready) { new Notice("Add your DeepSeek API key in Settings → Story Companion first."); return; }
+		const lines = (await this.app.vault.read(story)).split("\n");
+		const start = lines.findIndex((l) => /^##\s+Questions to decide\s*$/i.test(l.trim()));
+		const questions: Question[] = [];
+		for (let i = start + 1; start >= 0 && i < lines.length && !/^#{1,2} /.test(lines[i]); i++) {
+			const m = /^\s*[-*]\s+\[ \]\s+(.+)$/.exec(lines[i]);
+			if (m) questions.push({ text: m[1].trim(), answer: "" });
+		}
+		if (!questions.length) { new Notice("No open questions in Story.md. Every checkbox under \"Questions to decide\" is already ticked."); return; }
+		const ctx = contextBlock(await storyContext(this.app, root, null));
+		new QuestionsModal(this.app, questions,
+			async (q) => strs(obj(await this.ai.json(P.suggestAnswersPrompt(this.settings.feedbackLanguage), `${ctx}\n\nQUESTION: ${q}`, { maxTokens: 800, temperature: 0.9 })).options).slice(0, 4),
+			(answered, update) => void (async () => {
+				await this.app.vault.process(story, (t) => t.split("\n").map((l) => {
+					const m = /^(\s*[-*]\s+)\[ \]\s+(.+)$/.exec(l);
+					const a = m && answered.find((q) => q.text === m[2].trim());
+					return m && a ? `${m[1]}[x] ${a.text} → **${a.answer.trim().replace(/\s*\n\s*/g, " ")}**` : l;
+				}).join("\n"));
+				new Notice(`${answered.length} answer${answered.length === 1 ? "" : "s"} saved in Story.md.`);
+				if (update) await this.changeStory(root, {
+					instruction: `The author has just decided these open questions about the story:\n${answered.map((q) => `- ${q.text} → ${q.answer.trim()}`).join("\n")}\n\nUpdate the story bible, the premise and the chapter plans (the "[!plan]" callouts) of chapters that are not written yet so they agree with these decisions. Don't touch the "Questions to decide" section of Story.md (it already has the answers) and don't rewrite finished prose.`,
+					scope: "planning", auto: false, useSuggestions: false }, null, "");
+			})()).open();
 	}
 
 	// ---------- chapters written by the AI (only when asked, only into empty chapters) ----------

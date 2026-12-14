@@ -94,6 +94,7 @@ export class ExportModal extends Modal {
 		};
 		const { contentEl: el } = this;
 		this.setTitle("Export book");
+		this.modalEl.addClass("sc-dialog", "sc-export-dialog");
 		el.addClass("sc-modal");
 		el.createEl("p", { cls: "sc-muted", text: `Chapters are taken from the "Chapters" folder in order, without plan boxes, comments or links. Files go to "${this.root.name}/${PUBLISH}".` });
 		new Setting(el).setName("Title").addText((t) => t.setValue(v.title).onChange((x) => (v.title = x)));
@@ -181,7 +182,7 @@ export class CoverModal extends Modal {
 		const { contentEl: el } = this;
 		this.setTitle("Design a cover");
 		el.addClass("sc-modal"); el.addClass("sc-cover-modal");
-		this.modalEl.addClass("sc-cover-dialog");
+		this.modalEl.addClass("sc-cover-dialog", "sc-dialog");
 		const wrap = el.createDiv({ cls: "sc-cover-wrap" });
 		this.preview = wrap.createEl("canvas", { cls: "sc-cover-preview" });
 		this.preview.width = 400; this.preview.height = 640;

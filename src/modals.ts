@@ -12,6 +12,7 @@ export class NewStoryModal extends Modal {
 	onOpen() {
 		const { contentEl: el } = this;
 		this.setTitle("Plan a new story");
+		this.modalEl.addClass("sc-dialog");
 		el.addClass("sc-modal");
 		el.createEl("p", { cls: "sc-muted", text: "Tell the story in your own words, as short or long as you like: who it's about, what happens, how it ends if you know. Everything you write stays canon; the AI fills the gaps and makes a story bible and a chapter plan you can change." });
 		const ta = el.createEl("textarea", { cls: "sc-idea", attr: { rows: "10", placeholder: "A girl loses her parents in a tragic accident and is sent to live with an aunt she has never met, in a town by the sea..." } });

@@ -3,6 +3,7 @@ import type { EditorView } from "@codemirror/view";
 import type StoryCompanion from "./main";
 import { LiveIssue, applyIssue, issuesOf, removeIssue, setActive } from "./live";
 import { findQuote } from "./text";
+import type { ChangeItem } from "./changes";
 
 export const PANEL_VIEW = "story-companion-panel";
 
@@ -14,6 +15,7 @@ export type PanelResult =
 	| { kind: "review"; file: TFile; summary: string; strengths: string[]; notes: { area: string; note: string }[]; passages: { quote: string; problem: string; suggestion: string }[] }
 	| { kind: "continuity"; file: TFile; issues: { quote: string; problem: string; source: string; suggestion: string }[] }
 	| { kind: "finish"; file: TFile; summary: string; conflicts: string[]; facts: { subject: string; kind: string; fact: string; isNew: boolean; added?: string }[] }
+	| { kind: "changes"; rootPath: string; instruction: string; items: ChangeItem[]; failed: string[]; stamp: string; stopped: boolean }
 	| { kind: "ideas"; file: TFile | null; request: string; ideas: { title: string; idea: string; why: string }[] };
 
 const LABEL: Record<string, string> = { spelling: "Spelling", grammar: "Grammar", punctuation: "Punctuation", dialogue: "Dialogue", style: "Style" };
@@ -43,6 +45,8 @@ export class CompanionPanel extends ItemView {
 		act("book-open-check", "Review chapter", "review-chapter");
 		act("link", "Check continuity", "check-continuity");
 		act("check-circle", "Finish chapter", "finish-chapter");
+		act("pencil-line", "Ask AI to change", "change-story");
+		act("message-circle-question", "Answer questions", "answer-questions");
 		act("lightbulb", "Ideas", "brainstorm");
 		act("spell-check", "Check whole note", "check-whole-note");
 		act("image", "Design a cover", "design-cover");
@@ -53,6 +57,11 @@ export class CompanionPanel extends ItemView {
 		this.liveBox = root.createDiv({ cls: "sc-live" });
 		this.renderResult();
 		this.renderLive();
+		const foot = root.createDiv({ cls: "sc-support" });
+		const k = foot.createEl("button", { cls: "sc-kofi", text: "Support me on Ko-fi" });
+		setIcon(k.createSpan({ cls: "sc-kofi-icon" }), "coffee");
+		k.prepend(k.querySelector(".sc-kofi-icon")!);
+		k.addEventListener("click", () => window.open("https://ko-fi.com/raccoonzinho"));
 	}
 
 	show(result: PanelResult | null) { this.result = result; this.renderResult(); }
@@ -154,12 +163,14 @@ export class CompanionPanel extends ItemView {
 				}
 				if (r.passages.length) box.createDiv({ cls: "sc-sub", text: "Passages to rework" });
 				for (const p of r.passages) this.quoteItem(box, r.file, p.quote, p.problem, p.suggestion);
+				this.askButton(box);
 				break;
 			}
 			case "continuity": {
 				title(`Continuity: ${r.file.basename}`);
 				if (!r.issues.length) box.createDiv({ cls: "sc-feedback", text: "No contradictions found with the bible or earlier chapters." });
 				for (const i of r.issues) this.quoteItem(box, r.file, i.quote, `${i.problem}${i.source ? ` (${i.source})` : ""}`, i.suggestion);
+				if (r.issues.length) this.askButton(box);
 				break;
 			}
 			case "finish": {
@@ -189,6 +200,9 @@ export class CompanionPanel extends ItemView {
 				}
 				break;
 			}
+			case "changes":
+				this.renderChanges(box, r, title);
+				break;
 			case "ideas": {
 				title("Ideas");
 				if (r.request) box.createDiv({ cls: "sc-muted", text: r.request });
@@ -204,6 +218,58 @@ export class CompanionPanel extends ItemView {
 				}
 				break;
 			}
+		}
+	}
+
+	private askButton(box: HTMLElement) {
+		const row = box.createDiv({ cls: "sc-buttons" });
+		this.button(row, "Ask the AI to apply these…", true, () => { this.plugin.changeDialog("Apply the suggestions from the review."); });
+	}
+
+	private renderChanges(box: HTMLElement, r: Extract<PanelResult, { kind: "changes" }>, title: (t: string) => void) {
+		const open = r.items.filter((i) => !i.state);
+		title(`Proposed changes (${r.items.length})`);
+		box.createDiv({ cls: "sc-muted", text: r.instruction.length > 220 ? r.instruction.slice(0, 220) + "…" : r.instruction });
+		if (r.stopped) box.createDiv({ cls: "sc-muted", text: "You stopped the search early: only the notes looked at so far are included." });
+		if (!r.items.length) box.createDiv({ cls: "sc-feedback", text: "The AI found nothing to change for this request." });
+		const applyMany = async (list: ChangeItem[]) => {
+			const res = await this.plugin.applyChangeItems(r.rootPath, list, r.stamp);
+			new Notice(`${res.done} applied.${res.missing ? ` ${res.missing} couldn't be found anymore.` : ""} Originals saved in "Backups/${r.stamp}".`);
+			this.renderResult();
+		};
+		if (open.length) {
+			const row = box.createDiv({ cls: "sc-buttons" });
+			this.button(row, `Apply all (${open.length})`, true, () => applyMany(open));
+			this.button(row, "Dismiss", false, () => this.show(null));
+		}
+		let lastPath = "";
+		for (const i of r.items) {
+			if (i.path !== lastPath) {
+				lastPath = i.path;
+				const per = r.items.filter((x) => x.path === i.path && !x.state);
+				const sub = box.createDiv({ cls: "sc-sub", text: i.name });
+				if (per.length > 1) {
+					const b = sub.createEl("button", { text: `Apply ${per.length} here`, cls: "sc-inline" });
+					b.addEventListener("click", () => void applyMany(per).catch((e: unknown) => new Notice(`Story Companion: ${(e as Error).message}`)));
+				}
+			}
+			const item = box.createDiv({ cls: i.state ? "sc-item sc-done" : "sc-item" });
+			item.createDiv({ cls: "sc-quote", text: i.quote });
+			item.createDiv({ cls: "sc-sub-small", text: "Becomes" });
+			item.createDiv({ cls: "sc-rewrite", text: i.replacement || "(deleted)" });
+			if (i.reason) item.createDiv({ cls: "sc-reason", text: i.reason });
+			const row = item.createDiv({ cls: "sc-buttons" });
+			if (i.state) row.createSpan({ cls: "sc-muted", text: i.state === "applied" ? "Applied" : "Couldn't find this passage anymore" });
+			else {
+				this.button(row, "Apply", true, () => applyMany([i]));
+				const f = this.app.vault.getAbstractFileByPath(i.path);
+				if (f instanceof TFile) this.button(row, "Show", false, () => this.reveal(f, i.quote));
+				this.button(row, "Skip", false, () => { r.items.splice(r.items.indexOf(i), 1); this.renderResult(); });
+			}
+		}
+		if (r.failed.length) {
+			box.createDiv({ cls: "sc-sub", text: "Notes that couldn't be checked" });
+			for (const f of r.failed) box.createDiv({ cls: "sc-muted", text: f });
 		}
 	}
 

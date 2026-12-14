@@ -63,3 +63,23 @@
 .sc-cover-form .setting-item { padding: 6px 0; }
 .sc-cover-form select { max-width: 220px; }
 .sc-ai-warning { margin: 0.5em 0 1em; }
+
+/* Dialogs on small screens: use the whole screen height and scroll */
+.modal.sc-dialog { max-height: 92vh; }
+.modal.sc-dialog .modal-content { overflow-y: auto; max-height: calc(92vh - 70px); padding-bottom: 24px; }
+.is-mobile .modal.sc-dialog, .is-mobile .modal.sc-cover-dialog, .is-mobile .modal.sc-export-dialog {
+  width: 100vw; max-width: 100vw; height: 100%; max-height: 100%; border-radius: 0; }
+.is-mobile .modal.sc-dialog .modal-content, .is-mobile .modal.sc-cover-dialog .modal-content, .is-mobile .modal.sc-export-dialog .modal-content {
+  max-height: none; overflow-y: auto; flex: 1 1 auto; padding-bottom: calc(40px + env(safe-area-inset-bottom)); }
+/* Text areas inside settings rows take the full width under the label */
+.sc-modal .setting-item:has(textarea) { flex-direction: column; align-items: stretch; gap: 6px; }
+.sc-modal .setting-item:has(textarea) .setting-item-control { width: 100%; }
+.sc-modal .setting-item textarea { width: 100%; min-height: 80px; }
+.sc-modal .setting-item-control select { max-width: 100%; }
+.sc-question { margin: 12px 0; padding-bottom: 10px; border-bottom: 1px solid var(--background-modifier-border); }
+
+/* Support button */
+.sc-support { margin: 18px 0 8px; display: flex; justify-content: center; }
+.sc-kofi { display: flex; gap: 6px; align-items: center; background: #ff5e5b; color: #fff; border: none; font-weight: 600; min-height: 34px; padding: 4px 14px; }
+.sc-kofi:hover { background: #ff4643; color: #fff; }
+.sc-kofi svg { width: 16px; height: 16px; }

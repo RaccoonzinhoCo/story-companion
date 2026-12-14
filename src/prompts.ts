@@ -147,6 +147,27 @@ Fields:
 Return JSON: {"tagline":"...","blurb":"...","shortDescription":"...","storePage":"...","keywords":["..."],"categories":["..."],"tags":["..."],"audience":"...","announcement":"...","reddit":{"title":"...","body":"..."},"social":["..."],"notes":["..."]}`;
 }
 
+/** Edit one note (a chapter, a bible note, Story.md) because the author asked for a change. Returns exact replacements. */
+export function editNotePrompt(feedbackLang: string): string {
+	return `You are editing one note of an author's book project, because THE AUTHOR ASKED for a change. Do what they ask, faithfully and completely in this note, and nothing else.
+- Change only what the instruction requires. Leave everything else exactly as it is. Keep the author's voice, tense, point of view and language in anything you rewrite.
+- Keep consistent with the story bible and the other notes (names, facts, timeline). If the instruction affects something else in this note (for example a renamed character in every sentence, or he/she and related words), change all of it.
+- Never edit the "My original idea" section of Story.md or any "> [!note] AI draft" box: they stay as they are.
+- Never touch the YAML properties at the top (between the --- lines). Keep Markdown intact: headings, [[links]], callouts like "> [!plan]" and "> [!note]", lists, checkboxes.
+- Reply with exact replacements. "quote" is copied EXACTLY, character for character, from the NOTE: usually one paragraph or sentence, as short as possible but long enough to be unique. "replacement" is the complete new text for exactly that quote (same Markdown). Use "" to delete. To add text, quote a nearby sentence and repeat it in "replacement" with the addition.
+- Quotes must not overlap each other.
+- "reason": one short sentence in ${feedbackLang} saying what changed and why.
+- If this note needs no change, return an empty list. Don't invent changes.
+
+Return JSON: {"edits":[{"quote":"...","replacement":"...","reason":"..."}]}`;
+}
+
+export function suggestAnswersPrompt(feedbackLang: string): string {
+	return `You are a story editor. The author has an open question about their story. Using the story overview, bible and chapter summaries, give 3 distinct, concrete answers the author could choose from, each one short (one or two sentences), consistent with everything established, in ${feedbackLang} unless the story notes are in another language (then use that language). They are options for the author to pick or rewrite.
+
+Return JSON: {"options":["...","...","..."]}`;
+}
+
 /** Draft a whole chapter from the plan. Only used when the author asks for it, and only for empty chapters. */
 export function writeChapterPrompt(words: number): string {
 	return `You are a skilled novelist drafting ONE chapter of a book for its author, from the author's story bible and chapter plan.
