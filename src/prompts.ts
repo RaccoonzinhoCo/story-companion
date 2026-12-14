@@ -152,7 +152,7 @@ Return JSON: {"tagline":"...","blurb":"...","shortDescription":"...","storePage"
 export function bookChapterReviewPrompt(feedbackLang: string, reviewedBefore = false, wording = false): string {
 	return `${AUTHOR_RULES}
 
-You are reviewing ONE chapter of a book the author is writing, as part of a review of the whole book. You get the story overview, the story bible, summaries of the earlier chapters, this chapter's plan, and the chapter. Find real problems only, of three types:
+You are reviewing ONE chapter of a book the author is writing, as part of a review of the whole book. You get the story overview, the story bible, summaries of the earlier chapters, this chapter's plan, and the chapter, plus the bible entries of the characters and places that appear in it. Work systematically: for every character, place and object named in the chapter, compare what the chapter says (appearance, age, role, relationships, abilities, voice, what they know, where they are) with the bible entry and with the earlier summaries; then check the timeline and the world rules; then the story's decisions in the overview (for example when a secret may be revealed). Don't skip a check because the chapter reads well. Find real problems only, of three types:
 - "bible": the chapter contradicts the story bible or the overview (names, ages, appearance, relationships, places, world rules, timeline) or something established in an earlier chapter (what a character knows, who is where, injuries, objects, time passing).
 - "plan": the chapter leaves out a key event of its plan, or does something that clashes with the story's direction. Only when it clearly matters.
 - "writing": ${wording ? `a passage that is unclear, clumsy, repetitive, wordy, or a stiff line of dialogue, and that a rewrite would clearly improve; also real spelling or grammar mistakes. ${reviewedBefore ? "This chapter was already reviewed and its fixes applied: only report real mistakes (spelling, grammar, confusing sentences), at most 2, and NO matters of taste." : "At most 4 of these per chapter, the most valuable ones."}` : "ONLY real mistakes: spelling, grammar, a sentence repeated twice in a row, a leftover note to the author or an instruction in the text, a confusing sentence. At most 3. NO matters of taste and no rewrites for style."}
@@ -183,6 +183,13 @@ export function fixBiblePrompt(feedbackLang: string): string {
 Each edit: "note" (the exact path of the note, as given), "quote" copied EXACTLY from that note, "replacement" (the complete new text for exactly that quote; to add a fact, quote a nearby line and repeat it plus the addition), "reason" (one short sentence in ${feedbackLang}). Quotes must not overlap. If nothing in the notes needs to change, return an empty list.
 
 Return JSON: {"edits":[{"note":"...","quote":"...","replacement":"...","reason":"..."}]}`;
+}
+
+/** New titles for chapters whose title is used more than once. */
+export function retitlePrompt(feedbackLang: string): string {
+	return `You are a book editor. Several chapters of the author's book have the same title. For each group, keep the FIRST chapter's title and give each LATER chapter a new, specific title that fits what happens in it (use its summary): short (1 to 5 words), in the language of the existing titles, in the same style, and different from every other title in the book. Never use "(Revisited)", numbers or "Part 2". "reason" is one short sentence in ${feedbackLang}.
+
+Return JSON: {"titles":[{"chapter":"<the chapter name exactly as given>","title":"...","reason":"..."}]}`;
 }
 
 /** The big-picture notes on the whole book, from the bible and the chapter summaries. */
@@ -231,6 +238,7 @@ export function writeChapterPrompt(words: number): string {
 - Don't retell events the reader has already seen: move the story forward.
 
 Also write "summary": 3 to 5 sentences, in the same language, of what happens in the chapter and what changes, so later chapters stay consistent.
+And "facts": up to 8 NEW concrete facts this chapter establishes that the story bible doesn't have yet and later chapters must respect (a character's injury, a new place, a date, an object, a secret learned, a decision). Each has "subject" (the exact name of the character or place as in the bible, or the new name), "kind" ("character", "place", "world" or "timeline") and "fact" (one short sentence). Never list something that contradicts the bible.
 
-Return JSON: {"chapter":"...","summary":"..."}`;
+Return JSON: {"chapter":"...","summary":"...","facts":[{"subject":"...","kind":"character","fact":"..."}]}`;
 }

@@ -7,7 +7,7 @@ import { CompanionPanel, PANEL_VIEW, PanelResult, editorView } from "./panel";
 import { BrainstormModal, NewStoryModal } from "./modals";
 import * as P from "./prompts";
 import { PlacedIssue, RawIssue, arr, cut, findQuote, dropConflicting, hash, obj, objs, placeIssues, proseBlocks, proseOnly, str, strs } from "./text";
-import { addFact, appendToStory, bibleNames, chapterFiles, contextBlock, storyContext, storyRoot, writeStory } from "./story";
+import { BIBLE, addFact, appendToStory, bibleNames, chapterFiles, contextBlock, storyContext, storyRoot, writeStory } from "./story";
 import { CoverModal, ExportModal, PUBLISH, excerpt, marketingNote, saveStoryMeta, storyMeta, writeText } from "./publish";
 import { TUTORIAL, TUTORIAL_NAME } from "./tutorial";
 import { ChangeItem, ChangeModal, ChangeRequest, ConfirmModal, Question, QuestionsModal, ReviewModal, ReviewOptions, Scope, applyChanges, filesForScope, stamp } from "./changes";
@@ -398,6 +398,50 @@ export default class StoryCompanion extends Plugin {
 		panel.show({ kind: "bookcheck", rootPath: root.path, checks: checkBook(chapters), chapters: chapters.length });
 	}
 
+	/** The bible notes of the characters and places named in a chapter (so the check compares against exactly those). */
+	private async bibleEntriesIn(root: TFolder, text: string): Promise<string> {
+		const low = text.toLowerCase();
+		let out = "";
+		for (const d of ["Characters", "Places"]) {
+			const dir = this.app.vault.getAbstractFileByPath(`${root.path}/${BIBLE}/${d}`);
+			if (!(dir instanceof TFolder)) continue;
+			for (const f of dir.children) {
+				if (!(f instanceof TFile) || f.extension !== "md" || !low.includes(f.basename.toLowerCase())) continue;
+				out += `### ${d}/${f.basename}\n${(await this.app.vault.cachedRead(f)).trim()}\n\n`;
+			}
+		}
+		return out ? `\n\nBIBLE ENTRIES OF THE CHARACTERS AND PLACES IN THIS CHAPTER (check the chapter against these first):\n${cut(out, 14000)}` : "";
+	}
+
+	/** New titles for chapters that share one: the first keeps it, the later ones get a fresh title (a change to the "# Title" line). */
+	async proposeRetitles(chapters: (ChapterText & { file: TFile; raw: string })[], checks: BookChecks): Promise<ChangeItem[]> {
+		const groups = checks.duplicateTitles.map((d) => `Title "${d.title}" is used by: ${d.names.join(", ")}`).join("\n");
+		const sums = chapters.filter((c) => checks.duplicateTitles.some((d) => d.names.includes(c.name))).map((c) => `${c.name}: ${str(obj(this.app.metadataCache.getFileCache(c.file)?.frontmatter).summary) || c.text.slice(0, 500)}`).join("\n");
+		const taken = chapters.map((c) => c.title).join("; ");
+		const res = obj(await this.ai.json(P.retitlePrompt(this.settings.feedbackLanguage), `DUPLICATED TITLES:\n${groups}\n\nSUMMARIES OF THOSE CHAPTERS:\n${sums}\n\nALL TITLES IN THE BOOK (don't reuse any): ${taken}`, { maxTokens: 1500, temperature: 0.6 }));
+		const out: ChangeItem[] = [];
+		for (const t of objs(res.titles)) {
+			const c = chapters.find((x) => x.name === str(t.chapter));
+			const title = str(t.title).trim();
+			if (!c || !title || title.toLowerCase() === c.title.toLowerCase() || chapters.some((x) => x.title.toLowerCase() === title.toLowerCase())) continue;
+			const first = checks.duplicateTitles.find((d) => d.names.includes(c.name))?.names[0];
+			if (c.name === first) continue;                                    // the first chapter keeps the title
+			out.push({ path: c.file.path, name: c.name, quote: `# ${c.title}`, replacement: `# ${title}`, reason: str(t.reason) || "This title is already used by another chapter.", kind: "title" });
+		}
+		return out;
+	}
+
+	/** The "Suggest new titles" button of the free checks. */
+	async suggestTitles(rootPath: string): Promise<void> {
+		const root = this.app.vault.getAbstractFileByPath(rootPath);
+		if (!(root instanceof TFolder)) throw new Error("The story folder is gone.");
+		if (!this.ai.ready) throw new Error("Add your DeepSeek API key in Settings → Story Companion first.");
+		const chapters = await this.chapterTexts(root);
+		const checks = checkBook(chapters);
+		const items = await this.proposeRetitles(chapters, checks);
+		(await this.openPanel()).show({ kind: "changes", rootPath, title: `New chapter titles (${items.length})`, instruction: "Titles used twice get a new title for the later chapter. The file name keeps the old title; only the heading changes.", items, failed: [], stamp: stamp(), stopped: false });
+	}
+
 	/** Remove a leftover note from a chapter (the original is backed up first). */
 	async removeStray(rootPath: string, path: string, full: string): Promise<boolean> {
 		const res = await this.applyChangeItems(rootPath, [{ path, name: path, quote: full, replacement: "", reason: "" }], stamp());
@@ -448,7 +492,8 @@ export default class StoryCompanion extends Plugin {
 						const ctx = contextBlock(await storyContext(this.app, root, f, text));
 						const log = this.settings.reviewLog[f.path] ?? [];
 						const handled = log.length ? `\n\nALREADY HANDLED IN EARLIER REVIEWS (the author applied or declined these; don't raise them again, and don't suggest further changes to them):\n${log.slice(-25).map((x) => `- "${x.slice(0, 120)}"`).join("\n")}` : "";
-						const res = obj(await this.ai.json(P.bookChapterReviewPrompt(lang, log.length > 0, opt.wording), `${ctx}${handled}\n\nCHAPTER "${f.basename}":\n${cut(c.text, 60000)}`,
+						const present = await this.bibleEntriesIn(root, c.text);
+						const res = obj(await this.ai.json(P.bookChapterReviewPrompt(lang, log.length > 0, opt.wording), `${ctx}${handled}${present}\n\nCHAPTER "${f.basename}":\n${cut(c.text, 60000)}`,
 							{ maxTokens: opt.wording ? 6000 : 3500, temperature: 0.2, patient: true }));
 						for (const e of objs(res.issues)) {
 							const quote = str(e.quote), del = e.delete === true;
@@ -486,6 +531,11 @@ export default class StoryCompanion extends Plugin {
 			}
 			this.saveSoon();
 			const items = found.flat();
+			// leftover notes are certain, so they come with a one-tap removal
+			for (const n of checks.notes) items.unshift({ path: n.path, name: n.chapter, quote: n.full, replacement: "", reason: `A leftover note to the author (${n.why}). Remove it.`, kind: "note" });
+			if (checks.duplicateTitles.length && !this.stopChanging) {
+				try { items.unshift(...await this.proposeRetitles(all, checks)); } catch (e) { failed.push(`New titles: ${(e as Error).message}`); }
+			}
 			panel.show({ kind: "changes", rootPath: root.path, title: `Book review (${items.length} passages)`, notes,
 				instruction: `${done} of ${written.length} chapters reviewed${skipped.length ? `; ${skipped.length} unchanged since the last review skipped (free)` : ""}. ${opt.wording ? "With wording suggestions." : "Contradictions and real mistakes only."}`,
 				items, failed, stamp: stamp(), stopped: this.stopChanging });
@@ -693,6 +743,11 @@ export default class StoryCompanion extends Plugin {
 			return `${t.replace(/\s*$/, "")}\n\n> [!note] AI draft\n> Written by Story Companion from your plan. Read it and make it your own.\n\n${chapter}\n`;
 		});
 		if (!wrote) return;
+		// what the chapter established goes into the bible, so the next chapters are written with it (this is what keeps a long book from drifting)
+		for (const f of objs(res.facts).slice(0, 8)) {
+			if (!str(f.subject).trim() || !str(f.fact).trim()) continue;
+			try { await addFact(this.app, root, { subject: str(f.subject).trim(), kind: str(f.kind, "world"), fact: str(f.fact).trim() }, file); } catch { /* a fact that can't be filed isn't worth stopping for */ }
+		}
 		await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
 			fm["ai-written"] = true;
 			fm.status = "ai draft";

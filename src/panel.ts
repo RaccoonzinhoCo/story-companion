@@ -249,6 +249,10 @@ export class CompanionPanel extends ItemView {
 		box.createDiv({ cls: "sc-sub", text: `Chapter titles used twice (${c.duplicateTitles.length})` });
 		if (!c.duplicateTitles.length) box.createDiv({ cls: "sc-muted", text: "Every title is different." });
 		for (const d of c.duplicateTitles) box.createDiv({ cls: "sc-item", text: `"${d.title}": ${d.names.join(", ")}` });
+		if (c.duplicateTitles.length) {
+			const row = box.createDiv({ cls: "sc-buttons" });
+			this.button(row, "Suggest new titles", true, async () => { await this.plugin.suggestTitles(r.rootPath); });
+		}
 		box.createDiv({ cls: "sc-sub", text: `Phrases the book leans on (${c.repeats.length})` });
 		if (!c.repeats.length) box.createDiv({ cls: "sc-muted", text: "No phrase is repeated unusually often." });
 		for (const p of c.repeats) {
@@ -310,7 +314,7 @@ export class CompanionPanel extends ItemView {
 				}
 			}
 			const item = box.createDiv({ cls: i.state ? "sc-item sc-done" : "sc-item" });
-			if (i.kind) item.createSpan({ cls: "sc-badge", text: ({ bible: "Doesn't match the bible", plan: "Plan", writing: "Writing" } as Record<string, string>)[i.kind] ?? i.kind });
+			if (i.kind) item.createSpan({ cls: "sc-badge", text: ({ bible: "Doesn't match the bible", plan: "Plan", writing: "Writing", note: "Leftover note", title: "New title" } as Record<string, string>)[i.kind] ?? i.kind });
 			item.createDiv({ cls: "sc-quote", text: i.quote });
 			if (i.manual) {
 				if (i.reason) item.createDiv({ text: i.reason });
