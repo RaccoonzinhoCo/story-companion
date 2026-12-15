@@ -242,3 +242,41 @@ And "facts": up to 8 NEW concrete facts this chapter establishes that the story 
 
 Return JSON: {"chapter":"...","summary":"...","facts":[{"subject":"...","kind":"character","fact":"..."}]}`;
 }
+
+// ---------- importing a finished or half-finished manuscript ----------
+
+export function analyzeChapterPrompt(feedbackLang: string): string {
+	return `You are reading ONE chapter of a novel the author has already written, to build a story bible from it. Report only what the chapter actually says. Never invent, guess or improve anything.
+Write everything in the chapter's own language, except where noted.
+- "summary": a factual summary in 3 to 6 sentences: events, who was there, what changed, what characters learned or decided. Include concrete details (times, places, injuries, objects). This is used later to check continuity.
+- "events": the 3 to 6 key beats, each a short phrase.
+- "pov": whose point of view and tense, in a few words (e.g. "Mara, third person past").
+- "characters": the named characters who appear or are talked about, up to 10. Each has "name" (the form used most in the chapter) and "facts": up to 4 short facts this chapter establishes about them (appearance, age, relationships, what they want or fear, secrets, injuries, possessions). Facts must be stated or clearly shown in the text.
+- "places": named places, up to 6. Each has "name" and "fact" (one short sentence describing it as the chapter does).
+- "world": up to 4 facts about the world or its rules (customs, technology, magic, politics) that matter later.
+- "timeline": up to 3 entries with "when" (as the chapter says it: a date, season, "three days later"...) and "event".
+Skip trivial details. If something doesn't apply, return an empty list. Names of people and places must be spelled exactly as in the text.
+
+Return JSON: {"summary":"...","events":["..."],"pov":"...","characters":[{"name":"...","facts":["..."]}],"places":[{"name":"...","fact":"..."}],"world":["..."],"timeline":[{"when":"...","event":"..."}]}`;
+}
+
+export function reconstructBiblePrompt(feedbackLang: string): string {
+	return `You are a story editor. An author has already written part or all of a novel and wants to keep working on it with a story bible. You get the summaries of every chapter in order and the facts collected from each chapter. Build the story bible from them.
+- Use ONLY what the summaries and facts say. Do not invent characters, events, motives or backstory. If you don't know a field, use an empty string.
+- Merge duplicates: the same person under a nickname, a first name or a title is one character. Keep the name the author uses most.
+- Write the bible in the language of the chapters. Write "questions" and "ideas" in ${feedbackLang}.
+
+Fields:
+- "title": leave "" (the author gave one).
+- "logline": one sentence.
+- "genre", "audience", "tone", "pov" (point of view and tense the book uses), "themes" (list).
+- "premise": 1 or 2 paragraphs: the story as written so far, beginning to end. If the book is unfinished, end with where it stands now.
+- "characters": the important ones first, up to 25. Each with "name", "role" (protagonist, antagonist, supporting...), "age", "appearance", "personality", "wants", "fears", "arc" (how they changed so far), "relationships" (list of short strings), "voice" (how they speak, only if the facts show it).
+- "places": up to 20, each with "name" and "description".
+- "world": list of rules and facts about the world and setting that must stay consistent.
+- "timeline": the main events in order, each with "when" and "event".
+- "questions": 3 to 8 loose ends or unresolved threads the author may want to settle (promises the story made and hasn't kept, mysteries still open, things that contradict each other). Phrase each as a question. If the story is finished and complete, list fewer.
+- "ideas": 3 to 5 optional ideas for where the story could go next, clearly as suggestions that fit what is already written.
+
+Return JSON with exactly these fields.`;
+}

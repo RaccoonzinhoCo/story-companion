@@ -90,3 +90,12 @@
 .sc-ai-text { line-height: 1.45; font-size: var(--font-ui-small); }
 
 .sc-hidden { display: none; }
+
+/* import dialog */
+.sc-import-list { max-height: 45vh; overflow-y: auto; border: 1px solid var(--background-modifier-border); border-radius: 6px; padding: 4px; margin: 8px 0; }
+.sc-import-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 3px 4px; }
+.sc-import-row .sc-import-title { flex: 1 1 140px; min-width: 0; }
+.sc-import-skip .sc-import-title { opacity: 0.5; text-decoration: line-through; }
+.sc-import-words { white-space: nowrap; font-size: var(--font-ui-smaller); }
+.sc-import-note { flex-basis: 100%; font-size: var(--font-ui-smaller); padding-left: 26px; }
+.sc-import-warn { color: var(--text-warning); }

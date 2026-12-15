@@ -7,7 +7,10 @@ import { CompanionPanel, PANEL_VIEW, PanelResult, editorView } from "./panel";
 import { BrainstormModal, NewStoryModal } from "./modals";
 import * as P from "./prompts";
 import { PlacedIssue, RawIssue, arr, cut, findQuote, dropConflicting, hash, obj, objs, placeIssues, proseBlocks, proseOnly, str, strs } from "./text";
-import { BIBLE, addFact, appendToStory, bibleNames, chapterFiles, contextBlock, storyContext, storyRoot, writeStory } from "./story";
+import { BIBLE, ImportedMeta, addFact, appendToStory, bibleNames, chapterFiles, contextBlock, createImportedStory, storyContext, storyRoot, writeReconstruction, writeStory } from "./story";
+import { IMPORT_EXTENSIONS, ImportModal, ImportRequest } from "./importer";
+import { ChapterAnalysis, chapterFacts, digest, parseAnalysis } from "./analysis";
+import { storyNote } from "./publish";
 import { CoverModal, ExportModal, PUBLISH, excerpt, marketingNote, saveStoryMeta, storyMeta, writeText } from "./publish";
 import { TUTORIAL, TUTORIAL_NAME } from "./tutorial";
 import { ChangeItem, ChangeModal, ChangeRequest, ConfirmModal, Question, QuestionsModal, ReviewModal, ReviewOptions, Scope, applyChanges, filesForScope, stamp } from "./changes";
@@ -43,6 +46,10 @@ export default class StoryCompanion extends Plugin {
 			if (leaf?.view instanceof MarkdownView) this.lastView = leaf.view;
 			this.panel()?.renderLive();
 		}));
+		this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {
+			if (file instanceof TFile && IMPORT_EXTENSIONS.includes(file.extension.toLowerCase()) && file.extension.toLowerCase() !== "md")
+				menu.addItem((i) => i.setTitle("Import as a Story Companion story").setIcon("book-open").onClick(() => this.importBook(file)));
+		}));
 		this.registerEvent(this.app.workspace.on("editor-menu", (menu, editor) => {
 			if (!editor.getSelection().trim()) return;
 			menu.addItem((i) => i.setTitle("Improve this passage").setIcon("wand-2").onClick(() => this.improve(editor)));
@@ -65,6 +72,8 @@ export default class StoryCompanion extends Plugin {
 		this.addCommand({ id: "book-checks", name: "Check the book for repeated phrases, repeated titles and leftover notes (free)", callback: () => this.withStory((root) => void this.bookChecks(root)) });
 		this.addCommand({ id: "change-story", name: "Ask the AI to change the story (chapters, whole book or bible)", callback: () => this.changeDialog() });
 		this.addCommand({ id: "answer-questions", name: "Answer the story's open questions", callback: () => this.withStory((root) => void this.answerQuestions(root)) });
+		this.addCommand({ id: "import-book", name: "Import a book I already wrote (PDF, EPUB, DOCX, text)", callback: () => this.importBook() });
+		this.addCommand({ id: "build-bible", name: "Build the story bible and chapter summaries from the written chapters (AI)", callback: () => this.withStory((root) => void this.buildBible(root, null)) });
 		this.addCommand({ id: "open-tutorial", name: "Open the tutorial", callback: () => this.openTutorial() });
 		this.addCommand({ id: "toggle-live", name: "Turn checking while I write on or off", callback: async () => {
 			this.settings.liveCheck = !this.settings.liveCheck;
@@ -825,6 +834,114 @@ export default class StoryCompanion extends Plugin {
 				`${ctx}\n\n${current}\n\nTHE AUTHOR ASKS: ${request}`, { maxTokens: 3000, temperature: 0.9 }));
 			return { kind: "ideas", file, request, ideas: objs(res.ideas).map((i) => ({ title: str(i.title), idea: str(i.idea), why: str(i.why) })) };
 		})).open();
+	}
+
+	// ---------- importing a book that was written elsewhere ----------
+
+	private importBook(preset?: TFile) {
+		if (this.changing || this.writing) { new Notice("The AI is busy with another request. Try again in a moment."); return; }
+		const active = this.app.workspace.getActiveFile();
+		const folder = active?.parent && !active.parent.isRoot() ? (storyRoot(this.app, active)?.parent?.path ?? active.parent.path) : "";
+		new ImportModal(this.app, { folder: folder === "/" ? "" : folder, aiReady: this.ai.ready, preset }, (r) => void this.runImport(r)).open();
+	}
+
+	private async runImport(r: ImportRequest) {
+		const notice = new Notice("Creating your story folder…", 0);
+		try {
+			const meta: ImportedMeta = { title: r.title || r.book.title || "Untitled story", author: r.author, language: r.book.language, source: r.book.source, fileName: r.fileName };
+			const imp = await createImportedStory(this.app, r.folder, meta, r.book.chapters);
+			notice.hide();
+			await this.app.workspace.getLeaf(false).openFile(imp.story);
+			new Notice(`"${meta.title}" imported: ${imp.files.length} chapter${imp.files.length === 1 ? "" : "s"}. ${r.useAi ? "Now building the story bible…" : "Your text is untouched."}`, 8000);
+			if (r.useAi) await this.buildBible(imp.root, meta);
+		} catch (e) {
+			notice.hide();
+			new Notice(`Couldn't import the book: ${(e as Error).message}`, 10000);
+		}
+	}
+
+	/** Read every written chapter once (summary, people, places, facts), then build the bible from all of it. Chapters are never changed. */
+	private async buildBible(root: TFolder, importMeta: ImportedMeta | null) {
+		if (!this.ai.ready) { new Notice("Add your DeepSeek API key in Settings → Story Companion first."); return; }
+		if (this.changing || this.writing) { new Notice("The AI is already busy with another request."); return; }
+		const files = chapterFiles(this.app, root);
+		if (!files.length) { new Notice("There are no chapters in this story yet."); return; }
+		this.changing = true; this.stopChanging = false;
+		const lang = this.settings.feedbackLanguage;
+		const story = storyNote(this.app, root);
+		const titles: string[] = [], summaries: string[] = [];
+		const analyses: (ChapterAnalysis | null)[] = files.map(() => null);
+		let done = 0;
+		const failed: string[] = [];
+		const notice = new Notice("", 0);
+		const progress = () => notice.setMessage(createFragment((d) => {
+			d.createDiv({ text: `Reading your book… ${done} of ${files.length} chapters` });
+			const b = d.createEl("button", { text: "Stop", cls: "mod-warning" });
+			b.addEventListener("click", (ev) => { ev.stopPropagation(); this.stopChanging = true; b.setText("Stopping…"); b.disabled = true; });
+		}));
+		progress();
+		try {
+			const raws = await Promise.all(files.map((f) => this.app.vault.read(f)));
+			files.forEach((f, i) => {
+				titles[i] = /^#\s+(.+)$/m.exec(raws[i])?.[1]?.trim() ?? f.basename.replace(/^\d+\s*/, "");
+				summaries[i] = str(obj(this.app.metadataCache.getFileCache(f)?.frontmatter).summary);
+			});
+			let next = 0;
+			const worker = async () => {
+				for (;;) {
+					const i = next++;
+					if (i >= files.length || this.stopChanging) return;
+					const text = proseOnly(raws[i]).trim();
+					try {
+						if (text.length >= 200 && !summaries[i]) {
+							const a = parseAnalysis(await this.ai.json(P.analyzeChapterPrompt(lang), `CHAPTER "${titles[i]}":\n${cut(text, 60000)}`, { maxTokens: 2500, temperature: 0.2, patient: true }));
+							analyses[i] = a;
+							if (a.summary) {
+								summaries[i] = a.summary;
+								await this.app.fileManager.processFrontMatter(files[i], (fm: Record<string, unknown>) => { fm.summary = a.summary; if (!fm.status) fm.status = "written"; });
+							}
+						}
+					} catch (e) {
+						const msg = (e as Error).message;
+						failed.push(`${files[i].basename}: ${msg}`);
+						if (/API key|balance/i.test(msg)) this.stopChanging = true;
+					}
+					done++; progress();
+				}
+			};
+			await worker();     // the first alone: DeepSeek caches the shared start of the request, the others are cheaper
+			await Promise.all([worker(), worker(), worker()]);
+			if (this.stopChanging) {
+				notice.hide();
+				new Notice(`Stopped after ${done} of ${files.length} chapters. The summaries so far are saved. Run "Build the story bible and chapter summaries" again to continue where it stopped.`, 12000);
+				return;
+			}
+			notice.setMessage("Building the story bible from all the chapters… this takes a minute.");
+			const rows = files.map((f, i) => ({ title: titles[i], summary: summaries[i], a: analyses[i] }));
+			const plan = obj(await this.ai.json(P.reconstructBiblePrompt(lang), `BOOK: ${importMeta?.title ?? root.name}\n\n${digest(rows)}`, { maxTokens: 14000, temperature: 0.3, patient: true }));
+			const placeholder = story ? (await this.app.vault.read(story)).includes("has not been built yet") : false;
+			const meta: ImportedMeta = importMeta ?? { title: root.name, author: str(storyMeta(this.app, root).author), language: str(storyMeta(this.app, root).language), source: "", fileName: "" };
+			await writeReconstruction(this.app, root, importMeta || placeholder ? story : null, meta, plan,
+				files.map((f, i) => ({ name: f.basename, title: titles[i], summary: summaries[i], events: analyses[i]?.events ?? [] })));
+			// file each chapter's main facts under the people and places that now have a note
+			const chars = new Set(objs(plan.characters).map((c) => str(c.name).toLowerCase().replace(/\s+/g, " ").trim()));
+			const places = new Set(objs(plan.places).map((c) => str(c.name).toLowerCase().replace(/\s+/g, " ").trim()));
+			let filed = 0;
+			for (let i = 0; i < files.length; i++) {
+				const a = analyses[i];
+				if (!a) continue;
+				for (const f of chapterFacts(a, chars, places)) { try { await addFact(this.app, root, f, files[i]); filed++; } catch { /* a note that can't be written is skipped */ } }
+			}
+			notice.hide();
+			if (story) await this.app.workspace.getLeaf(false).openFile(story);
+			new Notice(`Story bible built: ${arr(plan.characters).length} characters, ${arr(plan.places).length} places, ${filed} facts filed, ${files.length} chapter summaries.${failed.length ? ` ${failed.length} chapter${failed.length === 1 ? "" : "s"} couldn't be read (run it again to retry).` : ""} Check it and fix what's wrong: it is a first draft from the AI.`, 15000);
+			if (failed.length) console.warn("Story Companion: bible build problems:\n" + failed.join("\n"));
+		} catch (e) {
+			notice.hide();
+			new Notice(`Couldn't finish the story bible: ${(e as Error).message} The chapter summaries so far are saved; run "Build the story bible and chapter summaries" again to continue.`, 15000);
+		} finally {
+			this.changing = false;
+		}
 	}
 
 	private newStory() {

@@ -109,6 +109,40 @@ const list = (a: unknown): string[] => arr(a).map((x) => text(x)).filter(Boolean
 const str = (x: unknown): string => text(x).trim();
 const yamlStr = (s: string) => JSON.stringify(s);
 
+/** Create a note unless one with that name exists already (a second run of the bible builder must not duplicate). */
+async function createIfMissing(app: App, folder: string, name: string, content: string): Promise<void> {
+	if (!app.vault.getAbstractFileByPath(normalizePath(`${folder}/${safeFileName(name)}.md`))) await createUnique(app, folder, name, content);
+}
+
+/** The character, place, world and timeline notes of a bible, from the plan JSON the AI returns. Never overwrites. */
+async function writeBibleNotes(app: App, rootPath: string, plan: Record<string, unknown>): Promise<void> {
+	// characters
+	for (const c of objs(plan.characters)) {
+		const name = str(c.name);
+		if (!name) continue;
+		const rel = list(c.relationships);
+		await createIfMissing(app, `${rootPath}/${BIBLE}/Characters`, name, [
+			"---", `role: ${yamlStr(str(c.role))}`, `age: ${yamlStr(str(c.age))}`, "---",
+			`# ${name}`, "",
+			c.appearance && `**Appearance:** ${str(c.appearance)}`,
+			c.personality && `**Personality:** ${str(c.personality)}`,
+			c.voice && `**How they speak:** ${str(c.voice)}`,
+			c.wants && `**Wants:** ${str(c.wants)}`,
+			c.fears && `**Fears:** ${str(c.fears)}`,
+			c.arc && `**Arc:** ${str(c.arc)}`,
+			rel.length ? `\n## Relationships\n${rel.map((r) => `- ${r}`).join("\n")}` : "",
+			"", "## From the chapters", "",
+		].filter((l) => l !== undefined && l !== false && l !== null).join("\n"));
+	}
+	for (const p of objs(plan.places)) {
+		const name = str(p.name);
+		if (!name) continue;
+		await createIfMissing(app, `${rootPath}/${BIBLE}/Places`, name, `# ${name}\n\n${str(p.description)}\n\n## From the chapters\n`);
+	}
+	await createIfMissing(app, `${rootPath}/${BIBLE}`, "World", `# World and setting\n\n${list(plan.world).map((w) => `- ${w}`).join("\n")}\n\n## From the chapters\n`);
+	await createIfMissing(app, `${rootPath}/${BIBLE}`, "Timeline", `# Timeline\n\n${objs(plan.timeline).map((t) => `- **${str(t.when)}**: ${str(t.event)}`).join("\n")}\n\n## From the chapters\n`);
+}
+
 /** Write a planned story (the AI's plan JSON: title, logline, characters, places, chapters...) into a new folder.
  *  Returns the Story.md note. Never overwrites existing notes. */
 export async function writeStory(app: App, parent: string, plan: Record<string, unknown>, authorIdea: string): Promise<TFile> {
@@ -125,31 +159,7 @@ export async function writeStory(app: App, parent: string, plan: Record<string, 
 	const pad = String(chapters.length).length < 2 ? 2 : String(chapters.length).length;
 	const chapterName = (c: { number: number; title?: string }) => `${String(c.number).padStart(pad, "0")} ${safeFileName(str(c.title) || `Chapter ${c.number}`)}`;
 
-	// characters
-	for (const c of objs(plan.characters)) {
-		const name = str(c.name);
-		if (!name) continue;
-		const rel = list(c.relationships);
-		await createUnique(app, `${rootPath}/${BIBLE}/Characters`, name, [
-			"---", `role: ${yamlStr(str(c.role))}`, `age: ${yamlStr(str(c.age))}`, "---",
-			`# ${name}`, "",
-			c.appearance && `**Appearance:** ${str(c.appearance)}`,
-			c.personality && `**Personality:** ${str(c.personality)}`,
-			c.voice && `**How they speak:** ${str(c.voice)}`,
-			c.wants && `**Wants:** ${str(c.wants)}`,
-			c.fears && `**Fears:** ${str(c.fears)}`,
-			c.arc && `**Arc:** ${str(c.arc)}`,
-			rel.length ? `\n## Relationships\n${rel.map((r) => `- ${r}`).join("\n")}` : "",
-			"", "## From the chapters", "",
-		].filter((l) => l !== undefined && l !== false && l !== null).join("\n"));
-	}
-	for (const p of objs(plan.places)) {
-		const name = str(p.name);
-		if (!name) continue;
-		await createUnique(app, `${rootPath}/${BIBLE}/Places`, name, `# ${name}\n\n${str(p.description)}\n\n## From the chapters\n`);
-	}
-	await createUnique(app, `${rootPath}/${BIBLE}`, "World", `# World and setting\n\n${list(plan.world).map((w) => `- ${w}`).join("\n")}\n\n## From the chapters\n`);
-	await createUnique(app, `${rootPath}/${BIBLE}`, "Timeline", `# Timeline\n\n${objs(plan.timeline).map((t) => `- **${str(t.when)}**: ${str(t.event)}`).join("\n")}\n\n## From the chapters\n`);
+	await writeBibleNotes(app, rootPath, plan);
 	await createUnique(app, `${rootPath}/${BIBLE}`, "Outline", `# Outline\n\n${chapters.map((c) =>
 		`## [[${chapterName(c)}|Chapter ${c.number}: ${str(c.title)}]]\n${str(c.summary)}\n${list(c.events).map((e) => `- ${e}`).join("\n")}`).join("\n\n")}\n`);
 
@@ -229,4 +239,63 @@ export async function appendToStory(app: App, root: TFolder, heading: string, li
 		lines.splice(i, 0, line);
 		return lines.join("\n");
 	});
+}
+
+// ---------- importing an existing manuscript ----------
+
+export interface ImportedChapterIn { title: string; paragraphs: string[]; }
+export interface ImportedMeta { title: string; author: string; language: string; source: string; fileName: string; }
+export interface ImportedStory { root: TFolder; story: TFile; files: TFile[]; }
+
+const chapterNote = (n: number, title: string, paragraphs: string[]) =>
+	`---\nchapter: ${n}\nstatus: written\nimported: true\n---\n# ${title}\n\n${paragraphs.join("\n\n")}\n`;
+
+function importedStoryText(meta: ImportedMeta, names: { n: number; name: string; title: string }[], plan: Record<string, unknown> | null): string {
+	const title = meta.title.trim() || "Untitled story";
+	const p = plan ?? {};
+	const ideas = arr(p.ideas).map((i) => typeof i === "string" ? i : `**${str(obj(i).title)}**: ${str(obj(i).idea)}`).filter((x) => x.trim() && x !== "****: ");
+	return [
+		"---", `title: ${yamlStr(title)}`, `author: ${yamlStr(meta.author.trim())}`, `genre: ${yamlStr(str(p.genre))}`, `audience: ${yamlStr(str(p.audience))}`,
+		...(meta.language ? [`language: ${yamlStr(meta.language)}`] : []), "---",
+		`# ${title}`, "",
+		p.logline ? `*${str(p.logline)}*\n` : "",
+		...(plan ? [`**Tone:** ${str(p.tone)}  `, `**Point of view:** ${str(p.pov)}  `, `**Themes:** ${list(p.themes).join(", ")}`, ""] : []),
+		"## Premise", plan ? str(p.premise) : "(The story bible has not been built yet: run \"Build the story bible from the chapters\".)", "",
+		"## Chapters", names.map((c) => `${c.n}. [[${c.name}|${c.title}]]`).join("\n"), "",
+		"## Questions to decide", list(p.questions).map((q) => `- [ ] ${q}`).join("\n"), "",
+		"## Ideas", ideas.map((i) => `- ${i}`).join("\n"), "",
+		"## About this import", `Imported from ${meta.fileName} (${meta.source}) on ${new Date().toISOString().slice(0, 10)}. The chapters are your own text, untouched.`, "",
+	].join("\n");
+}
+
+/** Make a story folder from an imported manuscript: chapter notes with the author's own text, and a basic Story.md. */
+export async function createImportedStory(app: App, parent: string, meta: ImportedMeta, chapters: ImportedChapterIn[]): Promise<ImportedStory> {
+	const title = meta.title.trim() || "Untitled story";
+	let rootPath = normalizePath(`${parent ? parent + "/" : ""}${safeFileName(title)}`);
+	let n = 1;
+	while (app.vault.getAbstractFileByPath(rootPath)) rootPath = normalizePath(`${parent ? parent + "/" : ""}${safeFileName(title)} ${++n}`);
+	await ensureFolder(app, rootPath);
+	for (const d of [BIBLE, `${BIBLE}/Characters`, `${BIBLE}/Places`, CHAPTERS]) await ensureFolder(app, `${rootPath}/${d}`);
+	const pad = Math.max(2, String(chapters.length).length);
+	const files: TFile[] = [], names: { n: number; name: string; title: string }[] = [];
+	for (let i = 0; i < chapters.length; i++) {
+		const c = chapters[i];
+		const t = c.title.trim() || `Chapter ${i + 1}`;
+		const f = await createUnique(app, `${rootPath}/${CHAPTERS}`, `${String(i + 1).padStart(pad, "0")} ${safeFileName(t)}`, chapterNote(i + 1, t, c.paragraphs));
+		files.push(f); names.push({ n: i + 1, name: f.basename, title: t });
+	}
+	const story = await createUnique(app, rootPath, "Story", importedStoryText(meta, names, null));
+	const root = app.vault.getAbstractFileByPath(rootPath);
+	if (!(root instanceof TFolder)) throw new Error("Couldn't create the story folder.");
+	return { root, story, files };
+}
+
+/** Fill the bible from the AI's reconstruction (never overwrites notes that exist). Story.md is rewritten only when `story` is given. */
+export async function writeReconstruction(app: App, root: TFolder, story: TFile | null, meta: ImportedMeta, plan: Record<string, unknown>,
+	summaries: { name: string; title: string; summary: string; events: string[] }[]): Promise<void> {
+	await writeBibleNotes(app, root.path, plan);
+	if (!app.vault.getAbstractFileByPath(normalizePath(`${root.path}/${BIBLE}/Outline.md`)))
+		await createUnique(app, `${root.path}/${BIBLE}`, "Outline", `# Outline\n\n${summaries.map((c, i) =>
+			`## [[${c.name}|Chapter ${i + 1}: ${c.title}]]\n${c.summary}\n${c.events.map((e) => `- ${e}`).join("\n")}`).join("\n\n")}\n`);
+	if (story) await app.vault.process(story, () => importedStoryText(meta, summaries.map((c, i) => ({ n: i + 1, name: c.name, title: c.title })), plan));
 }

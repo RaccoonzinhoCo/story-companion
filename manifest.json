@@ -1,7 +1,7 @@
 {
   "id": "story-companion",
   "name": "Story Companion",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "minAppVersion": "1.7.2",
   "description": "Plan your story from a short idea, keep continuity, and get grammar, dialogue and style suggestions while you write. Uses your own DeepSeek API key.",
   "author": "Raccoonzinho",
