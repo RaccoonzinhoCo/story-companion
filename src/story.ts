@@ -54,9 +54,22 @@ export interface StoryContext {
 	names: string[];
 	earlier: string;   // summaries of earlier chapters
 	plan: string;      // this chapter's plan
+	later: string;     // the plans of the next chapters: what must NOT happen in this one yet
 }
 
-export async function storyContext(app: App, root: TFolder, chapter: TFile | null, chapterText = ""): Promise<StoryContext> {
+/** A chapter's plan from the Outline note, for chapters whose own note has no plan box (it was removed, or the story was imported). */
+async function outlinePlan(app: App, root: TFolder, chapter: TFile): Promise<string> {
+	const f = app.vault.getAbstractFileByPath(normalizePath(`${root.path}/${BIBLE}/Outline.md`));
+	if (!(f instanceof TFile)) return "";
+	const lines = (await app.vault.cachedRead(f)).split("\n");
+	const start = lines.findIndex((l) => l.startsWith("## ") && l.includes(`[[${chapter.basename}`));
+	if (start < 0) return "";
+	let end = start + 1;
+	while (end < lines.length && !lines[end].startsWith("## ")) end++;
+	return lines.slice(start + 1, end).join("\n").trim();
+}
+
+export async function storyContext(app: App, root: TFolder, chapter: TFile | null, chapterText = "", withLater = false): Promise<StoryContext> {
 	const read = (f: TFile) => app.vault.cachedRead(f);
 	const ov = app.vault.getAbstractFileByPath(normalizePath(`${root.path}/Story.md`));
 	const overview = ov instanceof TFile ? await read(ov) : "";
@@ -71,12 +84,25 @@ export async function storyContext(app: App, root: TFolder, chapter: TFile | nul
 		const sum = text(obj(app.metadataCache.getFileCache(f)?.frontmatter).summary);
 		earlier.push(`${f.basename}: ${sum || "(no summary yet: run \"Finish chapter\" on it)"}`);
 	}
+	let later = "";
+	if (chapter && withLater) {
+		const all = chapterFiles(app, root);
+		const at = all.findIndex((f) => f.path === chapter.path);
+		const next: string[] = [];
+		for (const f of all.slice(at + 1, at + 5)) {
+			const raw = await read(f);
+			const plan = planCallout(raw) || await outlinePlan(app, root, f) || text(obj(app.metadataCache.getFileCache(f)?.frontmatter).summary);
+			if (plan.trim()) next.push(`${f.basename}: ${cut(plan.trim(), 1200)}`);
+		}
+		later = next.join("\n\n");
+	}
 	return {
 		overview: cut(overview, 8000),
 		bible: cut(parts.join("\n\n"), 60000),
 		names: bibleNames(app, root),
 		earlier: cut(earlier.join("\n"), 30000),
-		plan: chapterText ? planCallout(chapterText) : "",
+		later,
+		plan: chapterText ? (planCallout(chapterText) || (chapter ? await outlinePlan(app, root, chapter) : "")) : "",
 	};
 }
 
@@ -86,6 +112,7 @@ export function contextBlock(c: StoryContext): string {
 		c.bible && `STORY BIBLE:\n${c.bible}`,
 		c.earlier && `EARLIER CHAPTERS (summaries):\n${c.earlier}`,
 		c.plan && `THIS CHAPTER'S PLAN:\n${c.plan}`,
+		c.later && `LATER CHAPTERS (what happens in each of them belongs THERE: none of these events may happen in this chapter, and nothing from this chapter's plan may be left for them):\n${c.later}`,
 	].filter(Boolean).join("\n\n");
 }
 

@@ -96,3 +96,13 @@ test("reply readers never throw on odd JSON", async () => {
   assert.deepEqual(strs(["a", 2, { x: 1 }]), ["a", "2", ""]);
   assert.deepEqual(objs([{ a: 1 }, "b", null, [1]]), [{ a: 1 }]);
 });
+
+import { chapterFromReply } from "../src/text.ts";
+test("chapterFromReply: string, list of paragraphs, other key, too short", () => {
+  const p = "The rain had not stopped for three days. ".repeat(6);
+  assert.equal(chapterFromReply({ chapter: p }), p.trim());
+  assert.equal(chapterFromReply({ chapter: [p, p] }), `${p.trim()}\n\n${p.trim()}`);
+  assert.equal(chapterFromReply({ chapter: { paragraphs: [p] } }), p.trim());
+  assert.equal(chapterFromReply({ text: p }), p.trim());
+  assert.equal(chapterFromReply({ chapter: "short", summary: p }), "");
+});

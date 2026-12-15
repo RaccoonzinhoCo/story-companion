@@ -155,6 +155,7 @@ export function bookChapterReviewPrompt(feedbackLang: string, reviewedBefore = f
 You are reviewing ONE chapter of a book the author is writing, as part of a review of the whole book. You get the story overview, the story bible, summaries of the earlier chapters, this chapter's plan, and the chapter, plus the bible entries of the characters and places that appear in it. Work systematically: for every character, place and object named in the chapter, compare what the chapter says (appearance, age, role, relationships, abilities, voice, what they know, where they are) with the bible entry and with the earlier summaries; then check the timeline and the world rules; then the story's decisions in the overview (for example when a secret may be revealed). Don't skip a check because the chapter reads well. Find real problems only, of three types:
 - "bible": the chapter contradicts the story bible or the overview (names, ages, appearance, relationships, places, world rules, timeline) or something established in an earlier chapter (what a character knows, who is where, injuries, objects, time passing).
 - "plan": the chapter leaves out a key event of its plan, or does something that clashes with the story's direction. Only when it clearly matters.
+- "misplaced": the chapter narrates events that belong to ANOTHER chapter: something this chapter's plan doesn't include but a LATER chapter's plan does, or a scene an earlier chapter already told. These are the most important problems in this review. Report every paragraph of such a scene as its own issue (up to 15), each with "delete": true, in order, so that removing them all removes the whole scene. Say in "problem" which chapter it belongs to. Don't report a brief mention or a hint of what is coming.
 - "writing": ${wording ? `a passage that is unclear, clumsy, repetitive, wordy, or a stiff line of dialogue, and that a rewrite would clearly improve; also real spelling or grammar mistakes. ${reviewedBefore ? "This chapter was already reviewed and its fixes applied: only report real mistakes (spelling, grammar, confusing sentences), at most 2, and NO matters of taste." : "At most 4 of these per chapter, the most valuable ones."}` : "ONLY real mistakes: spelling, grammar, a sentence repeated twice in a row, a leftover note to the author or an instruction in the text, a confusing sentence. At most 3. NO matters of taste and no rewrites for style."}
 Quotes must never overlap: pick one passage per spot (a sentence or a paragraph, not both).
 For each issue:
@@ -164,7 +165,7 @@ For each issue:
 - "delete": true when the best fix is simply to remove the quoted text (for example a sentence repeated twice in a row); then "suggestion" is "". An obvious slip, a repeated line or a plain typo always gets a "suggestion" or "delete": never leave those for the author to decide.
 Never invent problems: if the chapter is fine, return an empty list.
 
-Return JSON: {"issues":[{"type":"bible|plan|writing","quote":"...","problem":"...","suggestion":"...","delete":false}]}`;
+Return JSON: {"issues":[{"type":"bible|plan|misplaced|writing","quote":"...","problem":"...","suggestion":"...","delete":false}]}`;
 }
 
 /** Fix one passage the review flagged so that it agrees with the bible and the other chapters. */
@@ -209,7 +210,7 @@ export function editNotePrompt(feedbackLang: string): string {
 - Keep consistent with the story bible and the other notes (names, facts, timeline). If the instruction affects something else in this note (for example a renamed character in every sentence, or he/she and related words), change all of it.
 - Never edit the "My original idea" section of Story.md or any "> [!note] AI draft" box: they stay as they are.
 - Never touch the YAML properties at the top (between the --- lines). Keep Markdown intact: headings, [[links]], callouts like "> [!plan]" and "> [!note]", lists, checkboxes.
-- Reply with exact replacements. "quote" is copied EXACTLY, character for character, from the NOTE: usually one paragraph or sentence, as short as possible but long enough to be unique. "replacement" is the complete new text for exactly that quote (same Markdown). Use "" to delete. To add text, quote a nearby sentence and repeat it in "replacement" with the addition.
+- Reply with exact replacements. "quote" is copied EXACTLY, character for character, from the NOTE: usually one paragraph or sentence, as short as possible but long enough to be unique. "replacement" is the complete new text for exactly that quote (same Markdown). Use "" to delete. To add text, quote a nearby sentence and repeat it in "replacement" with the addition. To remove a whole scene or several paragraphs, give one edit per paragraph (each quote one whole paragraph, "replacement" ""), so that every paragraph of the scene is covered; never skip paragraphs in the middle of it. Do the whole job: when the instruction is about a scene, an event or a character, it covers EVERY paragraph that tells it, so list an edit for each of them. Stopping after the first change is wrong.
 - Quotes must not overlap each other.
 - "reason": one short sentence in ${feedbackLang} saying what changed and why.
 - If this note needs no change, return an empty list. Don't invent changes.
@@ -226,7 +227,7 @@ Return JSON: {"options":["...","...","..."]}`;
 /** Draft a whole chapter from the plan. Only used when the author asks for it, and only for empty chapters. */
 export function writeChapterPrompt(words: number): string {
 	return `You are a skilled novelist drafting ONE chapter of a book for its author, from the author's story bible and chapter plan.
-- Follow THIS CHAPTER'S PLAN: every planned event happens, in a sensible order. Don't jump ahead to later chapters' events, and don't resolve what later chapters resolve.
+- Follow THIS CHAPTER'S PLAN: every planned event happens, in a sensible order, and the chapter ENDS where its plan ends. If LATER CHAPTERS are listed, their events belong to them: do not write any scene, reveal or outcome that appears in a later chapter's plan, not even briefly or as a preview, and don't resolve what they resolve.
 - Stay consistent with the story bible and the earlier chapters: names, ages, appearances, relationships, places, world rules, what each character knows, and the timeline.
 - Continue naturally from where the previous chapter ended.
 - Use the point of view and tense the story uses. If a sample of the author's own writing is given, match its voice, sentence length, vocabulary and tone closely.
@@ -240,7 +241,9 @@ export function writeChapterPrompt(words: number): string {
 Also write "summary": 3 to 5 sentences, in the same language, of what happens in the chapter and what changes, so later chapters stay consistent.
 And "facts": up to 8 NEW concrete facts this chapter establishes that the story bible doesn't have yet and later chapters must respect (a character's injury, a new place, a date, an object, a secret learned, a decision). Each has "subject" (the exact name of the character or place as in the bible, or the new name), "kind" ("character", "place", "world" or "timeline") and "fact" (one short sentence). Never list something that contradicts the bible.
 
-Return JSON: {"chapter":"...","summary":"...","facts":[{"subject":"...","kind":"character","fact":"..."}]}`;
+"chapter" is the FULL TEXT of the chapter: all of its scenes written out as prose, about ${words} words. It is never the chapter's title, a summary or an outline, and a reply whose "chapter" is short is wrong.
+
+Return JSON: {"chapter":"<the complete prose of the chapter>","summary":"...","facts":[{"subject":"...","kind":"character","fact":"..."}]}`;
 }
 
 // ---------- importing a finished or half-finished manuscript ----------

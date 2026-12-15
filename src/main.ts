@@ -6,7 +6,7 @@ import { LiveHost, checkerOf, liveExtension } from "./live";
 import { CompanionPanel, PANEL_VIEW, PanelResult, editorView } from "./panel";
 import { BrainstormModal, NewStoryModal } from "./modals";
 import * as P from "./prompts";
-import { PlacedIssue, RawIssue, arr, cut, findQuote, dropConflicting, hash, obj, objs, placeIssues, proseBlocks, proseOnly, str, strs } from "./text";
+import { PlacedIssue, RawIssue, arr, cut, findQuote, dropConflicting, hash, obj, objs, placeIssues, chapterFromReply, proseBlocks, proseOnly, str, strs } from "./text";
 import { BIBLE, ImportedMeta, addFact, appendToStory, bibleNames, chapterFiles, contextBlock, createImportedStory, storyContext, storyRoot, writeReconstruction, writeStory } from "./story";
 import { IMPORT_EXTENSIONS, ImportModal, ImportRequest } from "./importer";
 import { ChapterAnalysis, chapterFacts, digest, parseAnalysis } from "./analysis";
@@ -15,6 +15,10 @@ import { CoverModal, ExportModal, PUBLISH, excerpt, marketingNote, saveStoryMeta
 import { TUTORIAL, TUTORIAL_NAME } from "./tutorial";
 import { ChangeItem, ChangeModal, ChangeRequest, ConfirmModal, Question, QuestionsModal, ReviewModal, ReviewOptions, Scope, applyChanges, filesForScope, stamp } from "./changes";
 import { ChapterText, BookChecks, checkBook, overused, scrubNotes, strayNotes } from "./bookcheck";
+
+/** Bump REVIEW_VERSION when the review itself gets a new kind of check: chapters reviewed by the old version are then reviewed again. */
+const REVIEW_VERSION = 2;
+const reviewKey = (raw: string) => `${hash(raw)}|r${REVIEW_VERSION}`;
 
 export default class StoryCompanion extends Plugin {
 	settings!: Settings;
@@ -243,7 +247,7 @@ export default class StoryCompanion extends Plugin {
 		const prose = proseOnly(c.text);
 		if (prose.length < 200) { new Notice("This chapter is too short to review yet."); return; }
 		void this.run(`Reviewing ${c.file.basename}`, async () => {
-			const ctx = c.root ? contextBlock(await storyContext(this.app, c.root, c.file, c.text)) : "";
+			const ctx = c.root ? contextBlock(await storyContext(this.app, c.root, c.file, c.text, true)) : "";
 			const res = obj(await this.ai.json(P.reviewPrompt(this.settings.feedbackLanguage),
 				`${ctx}\n\nCHAPTER "${c.file.basename}":\n${prose}`, { maxTokens: 8000, temperature: 0.4 }));
 			return {
@@ -261,7 +265,7 @@ export default class StoryCompanion extends Plugin {
 		if (!c.root) { new Notice("Continuity needs a story folder with a Story Bible. Plan a story first."); return; }
 		const root = c.root;
 		void this.run(`Checking continuity of ${c.file.basename}`, async () => {
-			const ctx = contextBlock(await storyContext(this.app, root, c.file, c.text));
+			const ctx = contextBlock(await storyContext(this.app, root, c.file, c.text, true));
 			const res = obj(await this.ai.json(P.continuityPrompt(this.settings.feedbackLanguage),
 				`${ctx}\n\nCHAPTER "${c.file.basename}":\n${proseOnly(c.text)}`, { maxTokens: 6000, temperature: 0.1 }));
 			return {
@@ -463,7 +467,7 @@ export default class StoryCompanion extends Plugin {
 		void (async () => {
 			const all = await this.chapterTexts(root);
 			if (!all.length) { new Notice("There are no written chapters to review yet."); return; }
-			const unchanged = all.filter((c) => this.settings.reviewHash[c.path ?? ""] === hash(c.raw)).length;
+			const unchanged = all.filter((c) => this.settings.reviewHash[c.path ?? ""] === reviewKey(c.raw)).length;
 			const tokensK = Math.round(all.reduce((n, c) => n + c.text.length / 3.5 + 4000, 0) / 1000);
 			new ReviewModal(this.app, { chapters: all.length, unchanged, tokensK }, (o) => void this.runBookReview(root, all, o)).open();
 		})();
@@ -471,7 +475,7 @@ export default class StoryCompanion extends Plugin {
 
 	/** Read every written chapter against the bible and the plan, then list what doesn't match (and optionally what could be written better). */
 	private async runBookReview(root: TFolder, all: (ChapterText & { file: TFile; raw: string })[], opt: ReviewOptions) {
-		const skipped = opt.again ? [] : all.filter((c) => this.settings.reviewHash[c.path ?? ""] === hash(c.raw));
+		const skipped = opt.again ? [] : all.filter((c) => this.settings.reviewHash[c.path ?? ""] === reviewKey(c.raw));
 		const written = all.filter((c) => !skipped.includes(c));
 		this.changing = true; this.stopChanging = false;
 		const panel = await this.openPanel();
@@ -498,7 +502,7 @@ export default class StoryCompanion extends Plugin {
 					const f = c.file;
 					try {
 						const text = c.raw;
-						const ctx = contextBlock(await storyContext(this.app, root, f, text));
+						const ctx = contextBlock(await storyContext(this.app, root, f, text, true));
 						const log = this.settings.reviewLog[f.path] ?? [];
 						const handled = log.length ? `\n\nALREADY HANDLED IN EARLIER REVIEWS (the author applied or declined these; don't raise them again, and don't suggest further changes to them):\n${log.slice(-25).map((x) => `- "${x.slice(0, 120)}"`).join("\n")}` : "";
 						const present = await this.bibleEntriesIn(root, c.text);
@@ -514,7 +518,7 @@ export default class StoryCompanion extends Plugin {
 							if (log.some((x) => x.includes(q) || (x.length >= 30 && q.includes(x)))) continue;     // already handled
 							found[i].push({ path: f.path, name: f.basename, quote, replacement: suggestion, reason: str(e.problem), kind: str(e.type, "writing"), manual: !del && !suggestion.trim() });
 						}
-						this.settings.reviewHash[f.path] = hash(c.raw);
+						this.settings.reviewHash[f.path] = reviewKey(c.raw);
 					} catch (e) {
 						const msg = (e as Error).message;
 						failed.push(`${f.basename}: ${msg}`);
@@ -563,7 +567,7 @@ export default class StoryCompanion extends Plugin {
 		if (!(root instanceof TFolder) || !(file instanceof TFile)) throw new Error("The chapter is gone.");
 		if (!this.ai.ready) throw new Error("Add your DeepSeek API key in Settings → Story Companion first.");
 		const text = await this.app.vault.read(file);
-		const ctx = contextBlock(await storyContext(this.app, root, file, text));
+		const ctx = contextBlock(await storyContext(this.app, root, file, text, true));
 		const res = obj(await this.ai.json(P.fixPassagePrompt(this.settings.feedbackLanguage),
 			`${ctx}\n\nPROBLEM FOUND: ${item.reason}\n\nCHAPTER "${file.basename}":\n${cut(proseOnly(text), 40000)}\n\nPASSAGE TO FIX (exactly this text):\n${item.quote}`,
 			{ maxTokens: 3000, temperature: 0.3, patient: true }));
@@ -717,7 +721,7 @@ export default class StoryCompanion extends Plugin {
 	private async draftChapter(root: TFolder, file: TFile) {
 		const text = await this.app.vault.read(file);
 		if (proseOnly(text).trim()) return;                    // written meanwhile: never overwrite
-		const ctx = await storyContext(this.app, root, file, text);
+		const ctx = await storyContext(this.app, root, file, text, true);
 		const chapters = chapterFiles(this.app, root);
 		const idx = chapters.findIndex((f) => f.path === file.path);
 		let previous = "";
@@ -739,11 +743,17 @@ export default class StoryCompanion extends Plugin {
 			if (list.length) avoid = `OVERUSED PHRASES AND SENTENCE OPENERS IN THE BOOK SO FAR (do not use any of them in this chapter):\n${list.map((x) => `- "${x}"`).join("\n")}`;
 		}
 		const words = this.settings.chapterWords || 2500;
-		const res = obj(await this.ai.json(P.writeChapterPrompt(words),
-			[contextBlock(ctx), previous, voice, avoid, `WRITE THE CHAPTER "${file.basename}".`].filter(Boolean).join("\n\n"),
+		const ask = async (again = false) => obj(await this.ai.json(P.writeChapterPrompt(words),
+			[contextBlock(ctx), previous, voice, avoid, `WRITE THE CHAPTER "${file.basename}": put its complete prose (about ${words} words) in the "chapter" field.`,
+				again && `Your previous reply had no chapter text (the "chapter" field was only a title or far too short). Write the whole chapter now.`].filter(Boolean).join("\n\n"),
 			{ maxTokens: Math.min(16000, Math.round(words * 2.4) + 1500), temperature: 0.8, patient: true }));
-		const chapter = scrubNotes(str(res.chapter).trim()).text;
-		if (chapter.length < 200) throw new Error(`The draft of ${file.basename} came back empty. Please try again.`);
+		let res = await ask();
+		let chapter = scrubNotes(chapterFromReply(res)).text;
+		if (chapter.length < 200) { res = await ask(true); chapter = scrubNotes(chapterFromReply(res)).text; }       // one quiet retry: an empty reply is usually a one-off
+		if (chapter.length < 200) {
+			console.warn("Story Companion: empty chapter reply:", this.ai.lastReply.slice(0, 1500));
+			throw new Error(`The AI didn't return any chapter text for ${file.basename}, twice in a row (its reply had: ${Object.keys(res).join(", ") || "nothing"}). This can happen when the plan has a sensitive scene. Try again, or open the developer console (Ctrl+Shift+I) and send me the "empty chapter reply" line.`);
+		}
 		const summary = str(res.summary).trim();
 		let wrote = false;
 		await this.app.vault.process(file, (t) => {

@@ -14,7 +14,7 @@ export interface ChangeItem {
 	replacement: string;
 	reason: string;
 	state?: "applied" | "missing" | "overlap";
-	kind?: string;        // a book review's label: bible, plan, writing
+	kind?: string;        // a book review's label: bible, plan, misplaced, writing
 	manual?: boolean;     // no replacement: the author must decide (Show only)
 }
 

@@ -109,7 +109,7 @@ Each problem shows where the established fact comes from, and a fix you can appl
 
 When several chapters are written:
 
-- **Review whole book** (panel) reads every written chapter against the story bible, the plan and the earlier chapters, then lists passages that contradict them or have real mistakes, plus big-picture notes on pacing, loose ends and plan drift. It shows what it will cost first, and skips chapters you haven't edited since the last review. Turn on **Also suggest better wording** only if you want style rewrites too: it costs more and never runs out of things to suggest. In the list, **Apply** changes the passage, **Show** jumps to it, **Skip** hides it for good, and **Apply all** does the rest at once. When the fix is a decision only you can make, you get **Fix the chapter** or **Update the bible** instead, so you choose which side is right.
+- **Review whole book** (panel) reads every written chapter against the story bible, the plan and the earlier chapters, then lists passages that contradict them or have real mistakes, plus big-picture notes on pacing, loose ends and plan drift. It shows what it will cost first, and skips chapters you haven't edited since the last review (turn on **Review unchanged chapters again** to include them; after an update that adds a new kind of check, every chapter is reviewed once again). It also catches **scenes that belong to another chapter**: it reads the plans of the next chapters, and a scene from one of them showing up too early is listed as *Belongs to another chapter*, one paragraph at a time, ready to delete. Turn on **Also suggest better wording** only if you want style rewrites too: it costs more and never runs out of things to suggest. In the list, **Apply** changes the passage, **Show** jumps to it, **Skip** hides it for good, and **Apply all** does the rest at once. When the fix is a decision only you can make, you get **Fix the chapter** or **Update the bible** instead, so you choose which side is right.
 - **Free book checks** (panel) cost nothing and use no AI. They find leftover notes to the author in the text (and can remove them), phrases and sentence openers the book leans on, and chapter titles used twice. **Export book** warns about the same things before it builds your files.
 
 ---
@@ -134,7 +134,7 @@ The AI only makes these changes because you asked. It never edits your chapters 
 
 If you'd rather have a first draft to work from, Story Companion can write chapters for you from your plan.
 
-- **Write this chapter with AI** (command palette): open an **empty** chapter (one with only its plan box) and run it. The draft uses the chapter's plan, your story bible, the summaries of earlier chapters, the end of the previous chapter, and a sample of your own writing so it matches your voice.
+- **Write this chapter with AI** (command palette): open an **empty** chapter (one with only its plan box) and run it. The draft uses the chapter's plan (or its entry in the Outline note, if the chapter has no plan box), your story bible, the summaries of earlier chapters, the end of the previous chapter, the plans of the next few chapters (so it stops where its own plan stops and doesn't use their scenes), and a sample of your own writing so it matches your voice.
 - **Write all remaining empty chapters with AI**: drafts every empty chapter in order, each one following on from the last. A **Stop after this chapter** button stays on screen while it works.
 - Set the length in **Settings → Story Companion → Chapter length** (1,500 to 5,000 words).
 
@@ -199,7 +199,7 @@ Only what each action needs goes to DeepSeek, over an encrypted connection:
 - **review whole book, change the story, answer questions:** the chapters or notes involved, your story bible and the summaries of earlier chapters
 - **improve:** the selected passage and a little text around it
 - **importing a book (AI option):** each chapter's text, one chapter at a time, then the chapter summaries
-- **AI chapter drafts:** the chapter's plan, your story bible, earlier summaries, the end of the previous chapter and a sample of your writing
+- **AI chapter drafts:** the chapter's plan and the plans of the next chapters, your story bible, earlier summaries, the end of the previous chapter and a sample of your writing
 
 Nothing is sent while you aren't using it. Your notes stay in your vault. Your API key is stored in this vault's plugin settings.
 

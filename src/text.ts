@@ -219,3 +219,18 @@ export function dropConflicting<T extends { fact: string }>(facts: T[], conflict
 		return !cw.some((c) => [...fw].filter((w) => c.has(w)).length >= 3);
 	});
 }
+
+/** The prose of a drafted chapter from the AI's JSON reply. Models sometimes use another key, or return the paragraphs as a list. */
+export function chapterFromReply(res: Record<string, unknown>): string {
+	const flat = (v: unknown): string => {
+		if (typeof v === "string") return v;
+		if (Array.isArray(v)) return v.map((x) => flat(x).trim()).filter(Boolean).join("\n\n");
+		if (v && typeof v === "object") { const o = v as Record<string, unknown>; return flat(o.text ?? o.content ?? o.paragraphs ?? o.prose ?? o.body ?? ""); }
+		return "";
+	};
+	for (const k of ["chapter", "text", "content", "prose", "story", "draft", "body"]) {
+		const t = flat(res[k]).trim();
+		if (t.length >= 200) return t;
+	}
+	return "";
+}

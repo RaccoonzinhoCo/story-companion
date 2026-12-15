@@ -315,7 +315,7 @@ export class CompanionPanel extends ItemView {
 				}
 			}
 			const item = box.createDiv({ cls: i.state ? "sc-item sc-done" : "sc-item" });
-			if (i.kind) item.createSpan({ cls: "sc-badge", text: ({ bible: "Doesn't match the bible", plan: "Plan", writing: "Writing", note: "Leftover note", title: "New title" } as Record<string, string>)[i.kind] ?? i.kind });
+			if (i.kind) item.createSpan({ cls: "sc-badge", text: ({ bible: "Doesn't match the bible", plan: "Plan", misplaced: "Belongs to another chapter", writing: "Writing", note: "Leftover note", title: "New title" } as Record<string, string>)[i.kind] ?? i.kind });
 			item.createDiv({ cls: "sc-quote", text: i.quote });
 			if (i.manual) {
 				if (i.reason) item.createDiv({ text: i.reason });
