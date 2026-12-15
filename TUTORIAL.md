@@ -1,7 +1,7 @@
 # Story Companion: how to use it
 
 > **Tip:** The idea
-> **You write your book. Story Companion helps.** It plans with you, checks your writing as you go, keeps your story consistent, and gets the finished book ready to publish. It suggests; you decide. It never changes your chapters on its own. If you ask, it can also draft empty chapters for you (section 8).
+> **You write your book. Story Companion helps.** It plans with you, checks your writing as you go, keeps your story consistent, and gets the finished book ready to publish. It suggests; you decide. It never changes your chapters on its own: it edits only when you ask, and it backs up first (section 8). If you ask, it can also draft empty chapters for you (section 9).
 
 Everything below works on Windows, Mac, Linux, Android and iPhone.
 
@@ -14,7 +14,7 @@ Everything below works on Windows, Mac, Linux, Android and iPhone.
 3. Open the **companion panel**: click the feather icon in the left ribbon. All the buttons live there.
 
 > **Info:** What it costs
-> You pay DeepSeek directly, per use, and it is cheap: checking a paragraph costs a tiny fraction of a cent, and a full chapter review costs a cent or two. The plugin counts your usage in its settings, and your exact bill is on platform.deepseek.com.
+> You pay DeepSeek directly, per use, and it is cheap: checking a paragraph costs a tiny fraction of a cent, and a full chapter review costs a cent or two. The plugin counts your usage in its settings (including how much was served from DeepSeek's cheaper cache), and your exact bill is on platform.deepseek.com.
 
 ---
 
@@ -38,6 +38,17 @@ You get a new folder:
 > Everything you wrote stays as you wrote it. The AI only fills the gaps, so change anything you like: rename people, delete chapters, rewrite the plan. The plugin always reads the current notes.
 
 Already writing? You don't need the planner. Any folder becomes a story folder as soon as it contains a folder called **Story Bible**.
+
+Already wrote a book somewhere else (Word, Google Docs, a PDF, an e-book)? You can bring it in:
+
+1. Command palette → **Import a book I already wrote**. (Or right-click a PDF, EPUB or DOCX in your vault → **Import as a Story Companion story**.)
+2. Choose the file. PDF, EPUB, Word (.docx), Markdown and text files work.
+3. You see the chapters it found. Rename them, untick what isn't story (contents, copyright page), and use **Merge** when a chapter was cut in two. Nothing is created until you press **Import**.
+4. Leave **Build the story bible and summaries with the AI** on if you want the full setup: a summary of every chapter, the characters, places, world rules, timeline, open questions and ideas for what could come next. It reads each chapter once and shows an estimate first. Your chapter text is never changed.
+
+You get a normal story folder, so everything in this tutorial works on it. Skipped the AI step, or it stopped halfway? Run **Build the story bible and chapter summaries from the written chapters** later: it picks up where it stopped.
+
+> Scanned PDFs (pictures of pages) have no text to read, and copy-protected e-books can't be opened. A PDF is the hardest format, so check the chapter list before you import. A Word file or EPUB comes out cleaner.
 
 ---
 
@@ -90,6 +101,13 @@ Each problem shows where the established fact comes from, and a fix you can appl
 1. Saves a **summary** in the chapter's properties. Later continuity checks use it, so they stay fast and cheap.
 2. Suggests **new facts** for the story bible (a new scar, a new place, a date). Click **Add to bible** or **Add all**. Anything that *contradicts* the bible is listed separately as a possible mistake and is never added for you.
 
+### The whole book at once
+
+When several chapters are written:
+
+- **Review whole book** (panel) reads every written chapter against the story bible, the plan and the earlier chapters, then lists passages that contradict them or have real mistakes, plus big-picture notes on pacing, loose ends and plan drift. It shows what it will cost first, and skips chapters you haven't edited since the last review. Turn on **Also suggest better wording** only if you want style rewrites too: it costs more and never runs out of things to suggest. In the list, **Apply** changes the passage, **Show** jumps to it, **Skip** hides it for good, and **Apply all** does the rest at once. When the fix is a decision only you can make, you get **Fix the chapter** or **Update the bible** instead, so you choose which side is right.
+- **Free book checks** (panel) cost nothing and use no AI. They find leftover notes to the author in the text (and can remove them), phrases and sentence openers the book leans on, and chapter titles used twice. **Export book** warns about the same things before it builds your files.
+
 ---
 
 ## 7. Get ideas when you're stuck
@@ -98,7 +116,17 @@ Each problem shows where the established fact comes from, and a fix you can appl
 
 ---
 
-## 8. Let the AI draft chapters (optional)
+## 8. Change the story, or answer its open questions
+
+**Ask AI to change** (panel) is for changes that touch many places: *"Kael is a woman, update everything"*, *"make the whole story take place at night"*, *"rename Dara to Mina everywhere"*. Choose what it may change (this chapter, some chapters, the plan, the bible, or everything), describe the change, and you get a list of exact edits: the old text and the new text. Apply them one by one, or **Apply all**. You can also tick *apply right away*. Before any note is changed, the original is copied to the **Backups** folder inside your story, so nothing is lost. The results of a chapter review or a continuity check also have an **Ask the AI to apply these** button.
+
+**Answer questions** (panel) lists the **Questions to decide** from your Story note. Type your answer, or press **Suggest answers** and pick one. Answers are saved next to the questions (ticked off), and the AI can update the bible and the plans of chapters you haven't written yet to match. This is also how you settle the loose ends found when you import a book.
+
+The AI only makes these changes because you asked. It never edits your chapters on its own.
+
+---
+
+## 9. Let the AI draft chapters (optional)
 
 If you'd rather have a first draft to work from, Story Companion can write chapters for you from your plan.
 
@@ -113,7 +141,7 @@ Chapters that already have text are **never** touched, so your own writing is sa
 
 ---
 
-## 9. Make the cover
+## 10. Make the cover
 
 **Design a cover** (panel button) draws a cover with code: no AI images. Choose:
 
@@ -128,7 +156,7 @@ Chapters that already have text are **never** touched, so your own writing is sa
 
 ---
 
-## 10. Export the book
+## 11. Export the book
 
 **Export book** collects every chapter in order (without the plan boxes, comments or links) and creates in **Publish**:
 
@@ -143,7 +171,7 @@ You can choose which chapters to include (for example only the ones marked *writ
 
 ---
 
-## 11. Marketing pack
+## 12. Marketing pack
 
 **Marketing pack** reads your story notes and writes a **Marketing pack** note in **Publish** with:
 
@@ -164,7 +192,9 @@ Only what each action needs goes to DeepSeek, over an encrypted connection:
 
 - **checking while you write:** the paragraph you just wrote, plus your character and place names
 - **review, continuity, finish:** the chapter, your story bible and the summaries of earlier chapters
+- **review whole book, change the story, answer questions:** the chapters or notes involved, your story bible and the summaries of earlier chapters
 - **improve:** the selected passage and a little text around it
+- **importing a book (AI option):** each chapter's text, one chapter at a time, then the chapter summaries
 - **AI chapter drafts:** the chapter's plan, your story bible, earlier summaries, the end of the previous chapter and a sample of your writing
 
 Nothing is sent while you aren't using it. Your notes stay in your vault. Your API key is stored in this vault's plugin settings.
@@ -176,14 +206,21 @@ Nothing is sent while you aren't using it. Your notes stay in your vault. Your A
 | I want to... | Do this |
 |---|---|
 | Start a book | Command palette → *Plan a new story from an idea* |
+| Bring in a book I already wrote | Panel → *Import a book*, or command palette → *Import a book I already wrote* |
 | Fix an underline | Tap it → Apply |
 | Improve a passage | Select it → right-click → *Improve this passage* |
 | Get an editor's view | Panel → *Review chapter* |
 | Catch contradictions | Panel → *Check continuity* |
 | Wrap up a chapter | Panel → *Finish chapter* → *Add all* |
+| Review everything written | Panel → *Review whole book* (and *Free book checks*, which cost nothing) |
+| Change something everywhere | Panel → *Ask AI to change* |
+| Settle the open questions | Panel → *Answer questions* |
 | Get unstuck | Panel → *Ideas* |
 | Get an AI first draft | Command palette → *Write this chapter with AI* (or *Write all remaining empty chapters with AI*) |
 | Make the cover | Panel → *Design a cover* |
 | Make the book files | Panel → *Export book* |
 | Prepare the launch | Panel → *Marketing pack* |
-| Read this again | Command palette → *Open the tutorial* |
+| Turn checking while I write off or on | Command palette → *Turn checking while I write on or off* |
+| Read this again | Panel → *Tutorial* |
+
+Story Companion is free. If it helps you, a tip on Ko-fi is welcome and entirely optional: https://ko-fi.com/raccoonzinho

@@ -51,6 +51,7 @@ export class CompanionPanel extends ItemView {
 		act("list-checks", "Free book checks", "book-checks");
 		act("pencil-line", "Ask AI to change", "change-story");
 		act("message-circle-question", "Answer questions", "answer-questions");
+		act("file-down", "Import a book", "import-book");
 		act("lightbulb", "Ideas", "brainstorm");
 		act("spell-check", "Check whole note", "check-whole-note");
 		act("image", "Design a cover", "design-cover");
